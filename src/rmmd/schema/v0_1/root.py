@@ -74,7 +74,7 @@ class CalculationRegistry(Registry[_CalculationItem], prefix="calc"): ...
 ##############################################################################
 
 
-class Schema(RmmdBaseModel, extra="forbid"):
+class Root(RmmdBaseModel, extra="forbid"):
     """The final schema, encapsulating all information"""
 
     ### mechanism view ###
@@ -120,4 +120,4 @@ class Schema(RmmdBaseModel, extra="forbid"):
     """quantum chemistry calculations"""
 
 
-Schema.model_rebuild()
+Root.model_rebuild()

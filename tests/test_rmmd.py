@@ -24,7 +24,7 @@ class TestMetadata(BaseModel):
     failures: list[ExpectedError] = Field(default_factory=list)
     """each item is an expected validation error, given as tuple of a string representing the location of the error and a message."""
     description: str | None = None
-    schema_part: str = "root.Schema"  # complete schema by default
+    schema_part: str = "root.Root"  # complete schema by default
     test_type: Literal["direct", "multiple"] = "direct"
     """tells the test code to either validate directly against the schema_part
     or to create a new schema that is a list of schema_part and validate

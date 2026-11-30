@@ -2,7 +2,7 @@
 
 import click
 from pydantic import ValidationError
-from rmmd.schema.latest.root import Schema
+from rmmd.schema.v0_1.root import Root
 import yaml
 
 
@@ -28,7 +28,7 @@ def validate(model_file, option: int):
 
     content = yaml.safe_load(model_file)
     try:
-        Schema.model_validate(content)
+        Root.model_validate(content)
     except ValidationError as e:
         print("Validation failed:")
         print(e)
