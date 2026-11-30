@@ -2,7 +2,7 @@
 
 import click
 from pydantic import ValidationError
-from .schema import Schema
+from rmmd.schema.latest.root import Schema
 import yaml
 
 

@@ -1,9 +1,9 @@
-"""Tests for rmmd.registry (HasKeyMixin and Registry)."""
+"""Tests for rmmd.schema.v0_1.registry (HasKeyMixin and Registry)."""
 
 import pytest
 from pydantic import ValidationError
-from rmmd._base import RmmdBaseModel
-from rmmd.registry import HasKeyMixin, Registry
+from rmmd.schema.v0_1._base import RmmdBaseModel
+from rmmd.schema.v0_1.registry import HasKeyMixin, Registry
 
 
 ##############################################################################
