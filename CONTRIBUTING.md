@@ -19,9 +19,14 @@ Please let us know, if you are interested in working on an issue so that we can 
 
 ## Changelog
 
-We use [towncrier](https://towncrier.readthedocs.io/) to collect changes to the schema.
-**If your pull request changes anything in `src/rmmd/schema/`, add a fragment file to `changes/`**, even for a typo in a docstring.
-The *schema impact* check on GitHub fails if the fragment is missing.
+We use [towncrier](https://towncrier.readthedocs.io/) to collect changes to the schema and the Python package.
+**If your pull request changes anything in `src/rmmd/`, add a fragment file to `changes/`**, even for a typo in a docstring:
+- a `schema-*` fragment for changes in `src/rmmd/schema/`,
+- a `package-*` fragment for changes anywhere else in `src/rmmd/` (Python API, command line interface, ...).
+
+A pull request that changes both needs both, e.g. `123.schema-minor.md` and `123.package-feature.md`.
+The *changelog* check on GitHub fails if a fragment is missing.
+Changes to tests, documentation or CI alone do not need a fragment.
 Fragments are named `<PR number>.<type>.md` (or `+<short-name>.<type>.md` if you do not have a PR number yet) and contain one or a few sentences for users, e.g.:
 ```
 towncrier create 123.schema-minor.md --content "Add optional field \`foo\` to species."
@@ -31,9 +36,16 @@ towncrier create 123.schema-minor.md --content "Add optional field \`foo\` to sp
 | ------------------- | ------------------------------------------------------------------------------------------------------------ | -------- |
 | `schema-major`      | Some existing valid file becomes invalid, or its meaning changes (only on the branch of the next major, see [Branching](#branching)) | Removing a field. Changing a unit, also if only the docstring changes. |
 | `schema-minor`      | Every existing file stays valid and means the same, but new files become valid                               | Adding an optional field. Adding an enum value. |
-| `schema-equivalent` | Exactly the same files are valid and they mean the same                                                       | Fixing a typo in a docstring. Renaming a Python class. Refactoring. |
+| `schema-equivalent` | Exactly the same files are valid and they mean the same                                                       | Fixing a typo in a docstring. Refactoring. |
+| `package-breaking`  | Code using the package or scripts calling the command line interface may break                               | Removing or renaming a function, module or class. Changing a CLI option. |
+| `package-feature`   | Something new that does not break existing code                                                              | Adding a function, a CLI command or a migration step. |
+| `package-fix`       | Something did not work as intended                                                                           | Fixing a crash in `rmmd migrate`. |
+| `package-internal`  | Nothing changes for users of the package                                                                     | Refactoring. Improving an internal docstring. |
 
-The fragment types decide the schema version of the next release (see [Releases](#releases)).
+Schema models are Python classes, too: renaming a class in `src/rmmd/schema/` is `schema-equivalent` (files do not change), but also `package-breaking` (imports break).
+The check cannot detect this, so please add the `package-breaking` fragment yourself.
+
+The fragment types decide the schema and package versions of the next release (see [Releases](#releases)).
 If you are unsure which type applies, ask in your pull request.
 
 ## Linting & Formatting
@@ -168,14 +180,24 @@ v2           ●──●──●─────●──●─────●�
 
 ## Releases
 
-- Pull requests never change the schema version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice before a release.
-  Instead, they declare their impact with a `schema-*` fragment (see [Changelog](#changelog)), which is enforced by the *schema impact* check (`.github/workflows/schema-impact.yaml`):
+- Pull requests never change the schema or package version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice before a release.
+  Instead, they declare their impact with fragments (see [Changelog](#changelog)), which is enforced by the *changelog* check (`.github/workflows/changelog.yaml`):
     - If a file in `src/rmmd/schema/` changed, at least one `schema-*` fragment is required.
+    - If a file in `src/rmmd/` outside of `src/rmmd/schema/` changed, at least one `package-*` fragment is required.
     - `schema-major` and `schema-minor` fragments are rejected if no file in `src/rmmd/schema/` changed.
     - `schema-major` fragments are rejected in pull requests into `main`, unless they come from the branch of the next major (any branch named `v<digits/underscores>`, e.g. `v2` or `v0_2`).
 - At release time, the maintainer
     1. bumps the schema minor by one if `changes/` contains at least one `schema-minor` fragment (independent of how many there are). `schema-equivalent` fragments do not bump the version.
         The latest schema minor of each major is defined in `MAJORS` in `src/rmmd/versioning/versions.py`.
-    2. bumps the package version (at least its minor, if the schema minor was bumped).
+    2. bumps the package version according to the highest-ranking fragment type in `changes/`. `package-internal` fragments do not bump the version.
+
+        | Fragment types                                     | Package version bump               |
+        | -------------------------------------------------- | ---------------------------------- |
+        | `package-breaking`                                 | major (minor while the package is < 1.0) |
+        | `package-feature`, `schema-major`, `schema-minor`  | minor                              |
+        | `package-fix`                                      | patch                              |
+
+        Schema bumps count as features, because the package ships the new schema.
+        The package version and the schema version are independent, e.g. a `package-fix` release does not change the schema version.
     3. runs `towncrier build --version <package version>`, which writes the fragments to `CHANGELOG.md` and deletes them.
 - `schema-major` fragments are collected on the branch of the next major. Releasing a new major (merging that branch into `main`) starts the new major at minor 0.

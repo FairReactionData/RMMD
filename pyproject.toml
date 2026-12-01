@@ -41,7 +41,7 @@ directory = "changes"
 filename = "CHANGELOG.md"
 name = "rmmd"
 issue_format = "[#{issue}](https://github.com/FairReactionData/RMMD/pull/{issue})"
-# the type of schema changes decides the version bump of a release
+# the type of schema changes decides the bump of the schema version
 [[tool.towncrier.type]]
 directory = "schema-major"
 name = "Breaking schema changes"
@@ -55,4 +55,25 @@ showcontent = true
 [[tool.towncrier.type]]
 directory = "schema-equivalent"
 name = "Schema changes without change in meaning"
+showcontent = false
+
+# the type of package changes decides the version bump of the package
+[[tool.towncrier.type]]
+directory = "package-breaking"
+name = "Breaking package changes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "package-feature"
+name = "Package features"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "package-fix"
+name = "Package bug fixes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "package-internal"
+name = "Package changes without visible effect"
 showcontent = false

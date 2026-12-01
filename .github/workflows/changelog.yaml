@@ -1,13 +1,13 @@
-name: schema impact
+name: changelog
 
-# Changes to the schema must be declared with a towncrier fragment
+# Changes to the package must be declared with a towncrier fragment
 # (see "Changelog" in CONTRIBUTING.md).
 
 on:
   pull_request:
 
 jobs:
-  schema-impact:
+  changelog:
     runs-on: ubuntu-latest
 
     steps:
@@ -16,7 +16,7 @@ jobs:
         with:
           fetch-depth: 0 # the target branch is needed for the diff
 
-      - name: Check schema fragments
+      - name: Check changelog fragments
         env:
           TARGET: ${{ github.base_ref }}
           SOURCE: ${{ github.head_ref }}
@@ -33,6 +33,13 @@ jobs:
           elif grep -qE '\.schema-(major|minor)\.md$' <<< "$FRAGMENTS"; then
             echo "::error::schema-major/schema-minor fragment, but src/rmmd/schema/ did not change"
             exit 1
+          fi
+
+          if grep -v '^src/rmmd/schema/' <<< "$CHANGED" | grep -q '^src/rmmd/'; then
+            if ! grep -qE '\.package-(breaking|feature|fix|internal)\.md$' <<< "$FRAGMENTS"; then
+              echo "::error::src/rmmd/ changed: add changes/<PR number>.package-{breaking,feature,fix,internal}.md"
+              exit 1
+            fi
           fi
 
           # breaking changes are collected on the branch of the next major (e.g. v2, or v0_2 during the beta)
