@@ -1,0 +1,42 @@
+name: schema impact
+
+# Changes to the schema must be declared with a towncrier fragment
+# (see "Changelog" in CONTRIBUTING.md).
+
+on:
+  pull_request:
+
+jobs:
+  schema-impact:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the target branch is needed for the diff
+
+      - name: Check schema fragments
+        env:
+          TARGET: ${{ github.base_ref }}
+          SOURCE: ${{ github.head_ref }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/$TARGET...HEAD")
+          FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/)
+          echo "Added fragments: $FRAGMENTS"
+
+          if grep -q '^src/rmmd/schema/' <<< "$CHANGED"; then
+            if ! grep -qE '\.schema-(major|minor|equivalent)\.md$' <<< "$FRAGMENTS"; then
+              echo "::error::src/rmmd/schema/ changed: add changes/<PR number>.schema-{major,minor,equivalent}.md"
+              exit 1
+            fi
+          elif grep -qE '\.schema-(major|minor)\.md$' <<< "$FRAGMENTS"; then
+            echo "::error::schema-major/schema-minor fragment, but src/rmmd/schema/ did not change"
+            exit 1
+          fi
+
+          # breaking changes are collected on the branch of the next major (e.g. v2, or v0_2 during the beta)
+          if grep -q '\.schema-major\.md$' <<< "$FRAGMENTS" && [[ "$TARGET" == main && ! "$SOURCE" =~ ^v[0-9_]+$ ]]; then
+            echo "::error::schema-major fragments must target the branch of the next major (e.g. v2)"
+            exit 1
+          fi

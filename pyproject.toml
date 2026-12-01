@@ -34,3 +34,25 @@ dev = ["ipykernel", "ruff>=0.12.1,<0.13", "pre-commit>=4.2.0,<5"]
 
 [tool.pixi.environments]
 dev = ["dev"]
+
+[tool.towncrier]
+# changelog fragments, see "Changelog" in CONTRIBUTING.md
+directory = "changes"
+filename = "CHANGELOG.md"
+name = "rmmd"
+issue_format = "[#{issue}](https://github.com/FairReactionData/RMMD/pull/{issue})"
+# the type of schema changes decides the version bump of a release
+[[tool.towncrier.type]]
+directory = "schema-major"
+name = "Breaking schema changes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "schema-minor"
+name = "Schema additions"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "schema-equivalent"
+name = "Schema changes without change in meaning"
+showcontent = false

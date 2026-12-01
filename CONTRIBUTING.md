@@ -17,6 +17,24 @@ Please let us know, if you are interested in working on an issue so that we can 
 > [!NOTE]
 > Details regarding decision-making and review processes are still to be determined. We encourage open discussions around design choices.
 
+## Changelog
+
+We use [towncrier](https://towncrier.readthedocs.io/) to collect changes to the schema.
+**If your pull request changes anything in `src/rmmd/schema/`, add a fragment file to `changes/`**, even for a typo in a docstring.
+The *schema impact* check on GitHub fails if the fragment is missing.
+Fragments are named `<PR number>.<type>.md` (or `+<short-name>.<type>.md` if you do not have a PR number yet) and contain one or a few sentences for users, e.g.:
+```
+towncrier create 123.schema-minor.md --content "Add optional field \`foo\` to species."
+```
+
+| Type                | Use when                                                                                                     | Examples |
+| ------------------- | ------------------------------------------------------------------------------------------------------------ | -------- |
+| `schema-major`      | Some existing valid file becomes invalid, or its meaning changes (only on the branch of the next major, see [Branching](#branching)) | Removing a field. Changing a unit, also if only the docstring changes. |
+| `schema-minor`      | Every existing file stays valid and means the same, but new files become valid                               | Adding an optional field. Adding an enum value. |
+| `schema-equivalent` | Exactly the same files are valid and they mean the same                                                       | Fixing a typo in a docstring. Renaming a Python class. Refactoring. |
+
+The fragment types decide the schema version of the next release (see [Releases](#releases)).
+If you are unsure which type applies, ask in your pull request.
 
 ## Linting & Formatting
 
@@ -124,7 +142,7 @@ Here are some guiding principles for design:
     | --------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
     | **schema major** | Some existing valid file becomes invalid, or its meaning changes | Removing or renaming a field. Changing units or semantics with no structural change. Changing a type. Making an optional field required. Tightening a constraint (narrower range, enum value removed). Changing a default. Restructuring nesting. |
     | **schema minor** | Every old file still validates and means the same                | Adding an optional field. Adding a new type. Adding an enum value. Loosening a constraint. Deprecating a field without removing it.                                                                                                               |
-- The Python package contains only the latest schema minor for each schema major.
+- The Python package contains only the latest schema minor for each schema major. They live in the `schema/v<schema major>` subpackge.
 - Schema minor mismatch:
     - If the package's schema minor is greater than or equal to a file's schema minor, the package reads the file. When writing the file, the package bumps its schema minor to the package's schema minor.
     - If the package's schema minor is smaller than a file's schema minor, reading may fail (e.g., because the file uses fields added in a later minor). Error messages then suggest upgrading the Python package, as this may already fix the issue.
@@ -135,14 +153,29 @@ Here are some guiding principles for design:
 
 - Branching follows the schema version.
 - `main` is always releasable as the current major. Pull requests that only bump the schema minor version target `main`.
-- `next` collects breaking schema changes. We merge `main` into it often so it doesn’t drift. When the major is ready, a maintainer merges `next` into `main` and releases the next major version.
-    - The point of `next` is batching. Users can live with a schema major every year or two, but not one every month. Pooling breaking changes also means each major needs only one migration step (`v1_to_v2`).
+- The branch of the next major collects breaking schema changes. It is named like the schema subpackage it introduces, e.g. `v2` for `src/rmmd/schema/v2/` (`v0_2` during the beta). We merge `main` into it often so it doesn’t drift. When the major is ready, a maintainer merges it into `main`, releases the new major version, deletes the branch, and opens the branch of the following major (e.g. `v3`) from `main`.
+    - There is only one such branch at a time. Its point is batching, i.e., collecting breaking changes to release only every year or so, but not every month. Pooling breaking changes also means each major needs only one migration step (`v1_to_v2`).
     - Tests will be moved to the next major and the old major X (at its last minor X.Y) remains frozen in `src/rmmd/schema/vX`.
+    - The branch name has no dots, so it never clashes with release tags (e.g. `v4.5.1`), which follow the package version, not the schema version.
 - No release branches: we do not ship 1.x schema additions after 2.0 is out. With a migration tool, users can usually just upgrade. Bug fixes to the Python tooling are a separate question that follows the package’s own versioning.
 
 ```
 main     ──●──●──●──●──●──●──●──●──●──── (minor PRs, releases 1.1, 1.2, 1.3 …)
             \           \        \    \
-next         ●──●──●─────●──●─────●────●──► merged into main → release 2.0
+v2           ●──●──●─────●──●─────●────●──► merged into main → release 2.0, delete v2, open v3
             (breaking PRs pile up here; main merged in regularly)
 ```
+
+## Releases
+
+- Pull requests never change the schema version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice before a release.
+  Instead, they declare their impact with a `schema-*` fragment (see [Changelog](#changelog)), which is enforced by the *schema impact* check (`.github/workflows/schema-impact.yaml`):
+    - If a file in `src/rmmd/schema/` changed, at least one `schema-*` fragment is required.
+    - `schema-major` and `schema-minor` fragments are rejected if no file in `src/rmmd/schema/` changed.
+    - `schema-major` fragments are rejected in pull requests into `main`, unless they come from the branch of the next major (any branch named `v<digits/underscores>`, e.g. `v2` or `v0_2`).
+- At release time, the maintainer
+    1. bumps the schema minor by one if `changes/` contains at least one `schema-minor` fragment (independent of how many there are). `schema-equivalent` fragments do not bump the version.
+        The latest schema minor of each major is defined in `MAJORS` in `src/rmmd/versioning/versions.py`.
+    2. bumps the package version (at least its minor, if the schema minor was bumped).
+    3. runs `towncrier build --version <package version>`, which writes the fragments to `CHANGELOG.md` and deletes them.
+- `schema-major` fragments are collected on the branch of the next major. Releasing a new major (merging that branch into `main`) starts the new major at minor 0.
