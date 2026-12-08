@@ -3,28 +3,25 @@
 See :mod:`rmmd.versioning.migration` for how to add a migration step.
 """
 
-from .decisions import Decision, DecisionError
-from .migration import DecisionsRequired, MigrationError, MigrationStep, migrate
-from .versions import (
-    MAJORS,
-    MajorVersion,
-    SchemaVersion,
-    SchemaVersionError,
-    find_major,
-    read_schema_version,
+from .migration import (
+    DecisionError,
+    Decisions,
+    DecisionsRequired,
+    MigrationError,
+    Question,
+    migrate,
 )
+from .versions import MAJORS, Major, SchemaVersionError, find_major
 
 __all__ = [
     "MAJORS",
-    "Decision",
     "DecisionError",
+    "Decisions",
     "DecisionsRequired",
-    "MajorVersion",
+    "Major",
     "MigrationError",
-    "MigrationStep",
-    "SchemaVersion",
+    "Question",
     "SchemaVersionError",
     "find_major",
     "migrate",
-    "read_schema_version",
 ]

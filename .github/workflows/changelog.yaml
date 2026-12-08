@@ -25,6 +25,11 @@ jobs:
           FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/)
           echo "Added fragments: $FRAGMENTS"
 
+          if grep -q '^CHANGELOG.md$' <<< "$CHANGED"; then
+            echo "Release pull request (CHANGELOG.md changed), nothing to check"
+            exit 0
+          fi
+
           if grep -q '^src/rmmd/schema/' <<< "$CHANGED"; then
             if ! grep -qE '\.schema-(major|minor|equivalent)\.md$' <<< "$FRAGMENTS"; then
               echo "::error::src/rmmd/schema/ changed: add changes/<PR number>.schema-{major,minor,equivalent}.md"

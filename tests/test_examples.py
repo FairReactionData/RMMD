@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from rmmd.schema.v0_1.root import Root
+from rmmd.schema.latest.root import Root
 from .helpers import assert_model_validation_errors
 import yaml
 import pytest

@@ -61,7 +61,7 @@ def _import_model(name: str, version: str) -> type[BaseModel]:
 
     :param name: dotted path relative to the schema version package, e.g.
         ``metadata.Reference``
-    :param version: name of the schema version package, e.g. ``v0_1``
+    :param version: name of the schema version package, e.g. ``latest`` or ``v0_1``
     """
     parts = name.split(".")
     class_name = parts[-1]

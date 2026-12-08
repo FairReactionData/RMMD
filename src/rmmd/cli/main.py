@@ -9,19 +9,21 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from rmmd.versioning import versions
-from rmmd.versioning.decisions import (
+from rmmd.versioning.migration import (
     DecisionError,
-    format_decisions_file,
-    read_decisions_file,
+    Decisions,
+    DecisionsRequired,
+    MigrationError,
+    format_decisions,
+    migrate,
+    read_decisions,
 )
-from rmmd.versioning.migration import DecisionsRequired, MigrationError, migrate
 from rmmd.versioning.versions import (
-    MajorVersion,
-    SchemaVersion,
+    Major,
     SchemaVersionError,
     find_major,
     newer_minor_note,
-    read_schema_version,
+    read_version,
 )
 
 EXIT_DECISIONS_REQUIRED = 3
@@ -39,47 +41,41 @@ def rmmd():
 ##############################################################################
 
 
-def _load(file: Path) -> tuple[Any, SchemaVersion, MajorVersion]:
-    """Read an RMMD file and determine its schema major.
+def _load(file: Path) -> tuple[BaseModel, str, Major]:
+    """Read and validate an RMMD file against the schema major of its version.
 
-    :raises click.ClickException: if the file cannot be read or its version is not
-        supported
+    :return: validated data, schema version of the file and its major
+    :raises click.ClickException: if the file cannot be read, its version is not
+        supported, or it is invalid
     """
     try:
         with open(file, encoding="utf-8") as f:
-            content = yaml.safe_load(f)
+            content: Any = yaml.safe_load(f)
     except (OSError, yaml.YAMLError) as err:
         raise click.ClickException(f"Could not read {file}: {err}") from err
 
     try:
-        version = read_schema_version(content)
-        major = find_major(version.major)
+        version = read_version(content)
+        major = find_major(version)
     except SchemaVersionError as err:
         raise click.ClickException(f"{file}: {err}") from err
 
-    return content, version, major
-
-
-def _validate(file: Path, content: Any, version: SchemaVersion, major: MajorVersion):
-    """Validate the content of an RMMD file against its schema major.
-
-    :raises click.ClickException: if the content is invalid
-    """
     try:
-        return major.root.model_validate(content)
+        data = major.root.model_validate(content)
     except ValidationError as err:
         msg = f"{file} is not valid for schema version {major.version}:\n{err}"
         if note := newer_minor_note(version, major):
             msg += f"\n\nNote: {note}"
         raise click.ClickException(msg) from err
 
+    return data, version, major
 
-def _dump(data: BaseModel, major: MajorVersion) -> str:
-    """Serialize data of a schema major to YAML."""
+
+def _dump(data: BaseModel, major: Major) -> str:
+    """Serialize data to YAML with the latest schema version of its major."""
     content = data.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    # bump the minor and write the version first as in the input files
-    del content["schema_version"]
-    content = {"schema_version": str(major.version), **content}
+    content.pop("schema_version", None)
+    content = {"schema_version": major.version, **content}  # version first
     return yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
 
 
@@ -97,14 +93,13 @@ def validate(model_file: Path):
 
     The schema version is chosen based on the schema_version field of MODEL_FILE.
     """
-    content, version, major = _load(model_file)
-    _validate(model_file, content, version, major)
+    _, version, major = _load(model_file)
 
     click.echo(f"Validation succeeded (schema version {major.version}).")
     if note := newer_minor_note(version, major):
         click.echo(f"Note: {note}", err=True)
     latest = versions.MAJORS[-1]
-    if major.name != latest.name:
+    if major != latest:
         click.echo(
             f"Note: schema major {major.name} is outdated. Use `rmmd migrate` to "
             f"migrate the file to schema version {latest.version}.",
@@ -117,12 +112,6 @@ def validate(model_file: Path):
     "model_file", type=click.Path(exists=True, dir_okay=False, path_type=Path)
 )
 @click.option(
-    "--to",
-    "target_name",
-    metavar="MAJOR",
-    help="Schema major to migrate to, e.g., '2' (beta: '0.2'). [default: latest]",
-)
-@click.option(
     "-o",
     "--output",
     type=click.Path(dir_okay=False, path_type=Path),
@@ -132,26 +121,19 @@ def validate(model_file: Path):
     "--decisions",
     "decisions_file",
     type=click.Path(dir_okay=False, path_type=Path),
-    help="Decisions file with answers to open questions of the migration. It is "
-    "created or extended if further decisions are needed.",
+    help="Decisions file with answers to questions of the migration. "
+    "[default: MODEL_FILE with suffix .decisions.yaml]",
 )
-def migrate_command(
-    model_file: Path,
-    target_name: str | None,
-    output: Path | None,
-    decisions_file: Path | None,
-):
-    """Migrate MODEL_FILE to a newer schema major.
+def migrate_command(model_file: Path, output: Path | None, decisions_file: Path | None):
+    """Migrate MODEL_FILE to the latest schema version.
 
-    Majors are migrated one step at a time (e.g., 1 -> 2 -> 3). The result uses
-    the latest schema minor of the target major supported by this version of rmmd.
-    Comments and formatting of MODEL_FILE are not preserved.
+    Majors are migrated one step at a time (e.g., 1 -> 2 -> 3). Comments and
+    formatting of MODEL_FILE are not preserved.
 
-    Some steps need decisions that cannot be made automatically. In that case,
-    nothing is migrated. Instead, rmmd writes a decisions file that explains each
-    open decision and lists its allowed values, and exits with code 3. Replace each
-    TODO in that file and rerun the command with --decisions <file>. Later steps may
-    need more decisions, which are added to the same file.
+    Some steps ask questions that cannot be decided automatically. If they are not
+    answered yet, nothing is migrated. Instead, rmmd writes the questions to the
+    decisions file and exits with code 3. Replace each TODO in that file and rerun
+    the command. Later steps may add more questions to the file.
 
     \b
     Exit codes:
@@ -159,37 +141,47 @@ def migrate_command(
       1  error, e.g., invalid MODEL_FILE or decisions file
       3  decisions required
     """
-    content, version, source = _load(model_file)
-    data = _validate(model_file, content, version, source)
-
-    try:
-        target = find_major(target_name) if target_name else versions.MAJORS[-1]
-    except SchemaVersionError as err:
-        raise click.ClickException(str(err)) from err
-
+    data, version, source = _load(model_file)
     if note := newer_minor_note(version, source):
         # the file may contain data that this version of rmmd cannot represent
         raise click.ClickException(f"Cannot migrate {model_file}. {note}")
 
-    answers = {}
-    if decisions_file is not None and decisions_file.exists():
-        try:
-            answers = read_decisions_file(decisions_file)
-        except DecisionError as err:
-            raise click.ClickException(str(err)) from err
-
+    if decisions_file is None:
+        decisions_file = model_file.with_name(f"{model_file.stem}.decisions.yaml")
+    decisions = Decisions()
     try:
-        migrated = migrate(data, source, target, answers)
-    except DecisionsRequired as required:
-        _write_decisions_file(
-            required, model_file, target, output, decisions_file, source
+        if decisions_file.exists():
+            decisions.answers = read_decisions(decisions_file)
+        migrated = migrate(data, source, decisions)
+    except DecisionsRequired as err:
+        command = [
+            "rmmd",
+            "migrate",
+            str(model_file),
+            "--decisions",
+            str(decisions_file),
+        ]
+        if output is not None:
+            command += ["--output", str(output)]
+        rerun = shlex.join(command)
+        header = (
+            f"Decisions for migrating {model_file} from schema version {version}.\n"
+            f"Replace each TODO by one of the allowed values, then rerun:\n  {rerun}"
+        )
+        questions = list(decisions.questions.values())
+        decisions_file.write_text(format_decisions(questions, header), encoding="utf-8")
+        click.echo(
+            f"{err} Answer {len(decisions.missing)} question(s) in {decisions_file} "
+            f"and rerun:\n  {rerun}",
+            err=True,
         )
         click.get_current_context().exit(EXIT_DECISIONS_REQUIRED)
-    except MigrationError as err:
-        raise click.ClickException(str(err)) from err
     except DecisionError as err:
         raise click.ClickException(f"{decisions_file}: {err}") from err
+    except MigrationError as err:
+        raise click.ClickException(str(err)) from err
 
+    target = versions.MAJORS[-1]
     migrated_yaml = _dump(migrated, target)
     if output is None:
         click.echo(migrated_yaml, nl=False)
@@ -197,46 +189,5 @@ def migrate_command(
         output.write_text(migrated_yaml, encoding="utf-8")
     click.echo(
         f"Migrated {model_file} from schema version {version} to {target.version}.",
-        err=True,
-    )
-
-
-def _write_decisions_file(
-    required: DecisionsRequired,
-    model_file: Path,
-    target: MajorVersion,
-    output: Path | None,
-    decisions_file: Path | None,
-    source: MajorVersion,
-):
-    """Write open decisions to a decisions file and tell the user how to proceed."""
-    if decisions_file is None:
-        decisions_file = model_file.with_name(f"{model_file.stem}.decisions.yaml")
-        if decisions_file.exists():
-            # do not overwrite answers the user may have given in an earlier run
-            raise click.ClickException(
-                f"Migration requires decisions, but {decisions_file} already "
-                f"exists. Pass --decisions {decisions_file} to use it."
-            )
-
-    command = ["rmmd", "migrate", str(model_file), "--to", target.name]
-    if output is not None:
-        command += ["--output", str(output)]
-    command += ["--decisions", str(decisions_file)]
-    rerun = shlex.join(command)
-
-    header = (
-        f"Decisions for migrating {model_file} from schema major {source.name} to "
-        f"{target.name}.\n"
-        "Replace each TODO by one of the allowed values, then rerun:\n"
-        f"  {rerun}"
-    )
-    decisions_file.write_text(
-        format_decisions_file(required.records, header), encoding="utf-8"
-    )
-
-    click.echo(
-        f"Migration step {required.step} requires {len(required.missing)} "
-        f"decision(s). Fill out {decisions_file} and rerun:\n  {rerun}",
         err=True,
     )

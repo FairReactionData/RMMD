@@ -1,113 +1,185 @@
 """Migration of RMMD data between schema majors.
 
-Data is migrated one major at a time (e.g., 1 -> 2 -> 3): each step reads the latest
-minor of one major as Pydantic object and returns the latest minor of the next
-major. Within a major, no migration is needed because minors are backward
-compatible.
+Data is migrated one major at a time (e.g., 1 -> 2 -> 3). Within a major, no
+migration is needed because minors are backward compatible.
 
 Adding a migration step
 =======================
 
-1. Implement a :class:`MigrationStep` subclass in a new module
-   ``rmmd/versioning/steps/v<old>_to_v<new>.py`` (e.g., ``v1_to_v2.py``).
-2. Describe in the class docstring *what* changes between the two majors and *how*
-   the step migrates it, so that users can understand what happens to their data.
-3. Register the step on the old major in :data:`rmmd.versioning.versions.MAJORS`::
+A step migrates the latest minor of one major to the next major. It is a function
+``migrate`` in a module of this package named after the two majors, e.g.,
+``rmmd/versioning/v1_to_v2.py`` (beta: ``v0_1_to_v0_2.py``)::
 
-       MajorVersion(
-           "1", 4, _root_of("rmmd.schema.v1"),
-           _step_of("rmmd.versioning.steps.v1_to_v2:MigrateV1ToV2"),
-       ),
-       MajorVersion("2", 0, _root_of("rmmd.schema.v2")),
+    from rmmd.schema import latest, v1
+    from rmmd.versioning.migration import Decisions, Question
 
-   The step module is only imported when a migration needs it.
+    def migrate(data: v1.root.Root, decisions: Decisions) -> latest.root.Root:
+        '''Describe what changes between the majors and how data is migrated.'''
+        # independent questions are asked together
+        splits = decisions.ask_all([
+            Question(
+                f"split-{name}",
+                f"Species {name} cannot be represented in 2.0 anymore because ...\\n"
+                "Should it be split into several species?",
+                ["yes", "no"],
+            )
+            for name in data.species
+        ])
+        # follow-up questions are only asked once the first ones are answered
+        parts = decisions.ask_all([
+            Question(f"parts-{name}", f"Into how many species is {name} split?", ["2", "3"])
+            for name, split in zip(data.species, splits)
+            if split == "yes"
+        ])
+        ...
+        return latest.root.Root(...)
+
+The step must not modify ``data``. If it needs input from the user, it asks
+questions with :meth:`Decisions.ask_all` or :meth:`Decisions.ask`. If a question is
+not answered yet, these methods abort the step, and all questions asked so far are
+written to a decisions file for the user, see ``rmmd migrate --help``. Do not catch
+:class:`DecisionsRequired` in a step. Once the new major is frozen as well (here:
+``rmmd.schema.v2``), replace ``latest`` by the frozen package in the step.
 """
 
-from __future__ import annotations
+import importlib
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
 
-from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from typing import Any, Generic, TypeVar
-
+import yaml
 from pydantic import BaseModel
 
-from .decisions import Answers, Decision, DecisionError, DecisionRecord, is_answered
 from . import versions
-from .versions import MajorVersion
+from .versions import Major
 
-SourceT = TypeVar("SourceT", bound=BaseModel)
-TargetT = TypeVar("TargetT", bound=BaseModel)
+TODO = "TODO"
+"""placeholder for answers in the decisions file"""
 
 
 class MigrationError(Exception):
     """Raised if data cannot be migrated."""
 
 
-class DecisionsRequired(MigrationError):
-    """Raised if a migration step needs decisions that have not been made yet."""
+class DecisionError(MigrationError):
+    """Raised if a decisions file or an answer in it is invalid."""
 
-    def __init__(self, step: str, records: Sequence[DecisionRecord]):
+
+class DecisionsRequired(MigrationError):
+    """Raised if a migration step asked questions that have not been answered."""
+
+
+##############################################################################
+# Decisions
+##############################################################################
+
+
+@dataclass
+class Question:
+    """A question asked by a migration step."""
+
+    id: str
+    """unique id across all steps, e.g., ``"split-C4H8"``; key in the decisions file"""
+    text: str
+    """question and explanation for the user; may be multiline"""
+    choices: list[str]
+    """allowed answers, e.g., ``["yes", "no"]``"""
+    answer: str | None = None
+    """the user's answer, or None, if not answered yet (set by :class:`Decisions`)"""
+
+
+class Decisions:
+    """Answers of the user to questions that migration steps cannot decide."""
+
+    def __init__(self, answers: dict[str, str] | None = None):
         """
-        :param step: name of the step that needs the decisions
-        :param records: all decisions of this and all previous steps, answered or not
+        :param answers: answers by question id, e.g., read from a decisions file
         """
-        self.step = step
-        self.records = list(records)
-        super().__init__(f"Migration step {step} requires decisions.")
+        self.answers = answers or {}
+        self.questions: dict[str, Question] = {}
+        """all questions asked so far by id"""
+
+    def ask_all(self, questions: Sequence[Question]) -> list[str]:
+        """Ask the user questions that do not depend on each other's answers.
+
+        Ask independent questions together, so that the user can answer them in one
+        go. Ask a question that depends on an answer only after getting that answer.
+
+        :return: the answers in the order of ``questions``
+        :raises DecisionsRequired: if a question is not answered yet; this aborts the
+            step, and the user is asked to answer all questions asked so far
+        :raises DecisionError: if an answer is not one of the choices
+        """
+        for question in questions:
+            if question.id in self.questions:
+                raise MigrationError(f"Question {question.id!r} was asked twice.")
+            answer = self.answers.get(question.id)
+            if answer is not None and answer not in question.choices:
+                raise DecisionError(
+                    f"Invalid answer {answer!r} to {question.id!r}. "
+                    f"Allowed: {', '.join(question.choices)}"
+                )
+            self.questions[question.id] = replace(question, answer=answer)
+
+        answers = [self.questions[q.id].answer for q in questions]
+        if any(answer is None for answer in answers):
+            raise DecisionsRequired("A question is not answered yet.")
+        return [answer for answer in answers if answer is not None]
+
+    def ask(self, id: str, text: str, choices: Sequence[str]) -> str:
+        """Ask the user a single question, see :meth:`ask_all`."""
+        return self.ask_all([Question(id, text, list(choices))])[0]
 
     @property
-    def missing(self) -> list[DecisionRecord]:
-        """decisions that have not been answered yet"""
-        return [record for record in self.records if not is_answered(record.answer)]
+    def missing(self) -> list[Question]:
+        """questions that have not been answered yet"""
+        return [q for q in self.questions.values() if q.answer is None]
 
 
-##############################################################################
-# Migration steps
-##############################################################################
+def read_decisions(path: Path) -> dict[str, str]:
+    """Read the answers from a decisions file.
 
-
-class MigrationStep(ABC, Generic[SourceT, TargetT]):
-    """Migrates the latest minor of one schema major to the next major.
-
-    Subclasses describe in their docstring what changes between the two majors and
-    how existing data is migrated.
-
-    Example::
-
-        from rmmd.schema import v1, v2
-
-        class MigrateV1ToV2(MigrationStep[v1.root.Root, v2.root.Root]):
-            '''Species are split into ...'''
-
-            def decisions(self, data):
-                return [
-                    Decision.yes_no(f"keep-foo-{name}", f"Keep foo of {name}?")
-                    for name in data.species
-                ]
-
-            def migrate(self, data, decisions):
-                return v2.root.Root(...)
+    :return: answers by question id; unanswered questions are left out
+    :raises DecisionError: if the file is malformed
     """
+    try:
+        content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as err:
+        raise DecisionError(f"Could not read {path}: {err}") from err
 
-    def decisions(self, data: SourceT) -> Sequence[Decision[Any]]:
-        """Decisions needed to migrate ``data``.
+    entries = content.get("decisions") if isinstance(content, dict) else None
+    if not isinstance(entries, dict):
+        raise DecisionError(f"{path}: expected a mapping 'decisions'.")
 
-        Override this method if the migration cannot be done automatically. The
-        default implementation requires no decisions.
+    answers = {}
+    for id, entry in entries.items():
+        if not isinstance(entry, dict) or "decision" not in entry:
+            raise DecisionError(f"{path}: expected 'decision' for {id!r}.")
+        answer = entry["decision"]
+        if answer == TODO or answer is None:
+            continue
+        # YAML parses unquoted yes/no as bool and numbers as int or float
+        if isinstance(answer, bool):
+            answer = "yes" if answer else "no"
+        answers[str(id)] = str(answer)
+    return answers
 
-        :param data: data to migrate
-        :return: decisions with ids that are unique within this step
-        """
-        return ()
 
-    @abstractmethod
-    def migrate(self, data: SourceT, decisions: Mapping[str, Any]) -> TargetT:
-        """Migrate data to the next major.
+def format_decisions(questions: Sequence[Question], header: str) -> str:
+    """Write questions and their answers (TODO, if missing) as decisions file.
 
-        :param data: data in the latest minor of the old major; must not be modified
-        :param decisions: values of all decisions returned by :meth:`decisions` by id
-        :return: data in the latest minor of the new major
-        """
+    :param header: comment at the top of the file
+    """
+    lines = [f"# {line}" for line in header.splitlines()]
+    lines.append("decisions:")
+    for q in questions:
+        # JSON strings are valid YAML and keep answers like "yes" or "2" strings
+        lines.append(f"  {json.dumps(q.id)}:")
+        lines += [f"    # {line}" for line in q.text.splitlines()]
+        answer = json.dumps(TODO if q.answer is None else q.answer)
+        lines.append(f"    decision: {answer}  # allowed: {', '.join(q.choices)}")
+    return "\n".join(lines) + "\n"
 
 
 ##############################################################################
@@ -115,72 +187,47 @@ class MigrationStep(ABC, Generic[SourceT, TargetT]):
 ##############################################################################
 
 
-def step_name(source: MajorVersion, target: MajorVersion) -> str:
-    """Name of the step between two majors, used as key in decisions files."""
-    return f"{source.name} -> {target.name}"
+def step_module(old: Major, new: Major) -> str:
+    """Name of the module that migrates ``old`` to ``new``, e.g.,
+    ``rmmd.versioning.v0_1_to_v0_2``."""
+    return (
+        f"{__package__}.v{old.name.replace('.', '_')}_to_v{new.name.replace('.', '_')}"
+    )
 
 
-def migrate(
-    data: BaseModel,
-    source: MajorVersion,
-    target: MajorVersion,
-    answers: Answers,
-    majors: Sequence[MajorVersion] | None = None,
-) -> BaseModel:
-    """Migrate data from one schema major to a newer one, one major at a time.
+def migrate(data: BaseModel, source: Major, decisions: Decisions) -> BaseModel:
+    """Migrate data to the latest major, one major at a time.
 
     :param data: validated data in the latest minor of ``source``
     :param source: major of ``data``
-    :param target: major to migrate to; may be ``source`` (no migration needed)
-    :param answers: raw answers from a decisions file
-    :param majors: supported majors, oldest first (default: all supported majors)
-    :return: data in the latest minor of ``target``
-    :raises DecisionsRequired: if a step needs decisions that have not been made;
-        later steps may require more decisions once this one is answered
+    :param decisions: answers of the user; collects the questions of all steps
+    :return: data in the latest major
+    :raises DecisionsRequired: if a step asked questions that are not answered (later
+        steps may ask more questions once these are answered)
     :raises DecisionError: if an answer is invalid
     :raises MigrationError: if the migration is not possible
     """
-    if majors is None:
-        majors = versions.MAJORS
-
-    names = [major.name for major in majors]
-    start, end = names.index(source.name), names.index(target.name)
-    if end < start:
-        raise MigrationError(
-            f"Cannot migrate from schema major {source.name} to the older major "
-            f"{target.name}."
-        )
-
-    records: list[DecisionRecord] = []
-    for old, new in zip(majors[start:end], majors[start + 1 : end + 1]):
-        name = step_name(old, new)
-        if old.load_migration_to_next is None:
-            raise MigrationError(f"No migration step {name} is implemented.")
-        step = old.load_migration_to_next()
-
-        step_answers = answers.get(name, {})
-        decisions = list(step.decisions(data))
-        ids = [decision.id for decision in decisions]
-        if len(ids) != len(set(ids)):
-            raise MigrationError(f"Migration step {name} returned duplicate decisions.")
-
-        records.extend(
-            DecisionRecord(name, decision, step_answers.get(decision.id))
-            for decision in decisions
-        )
-        if not all(is_answered(step_answers.get(id)) for id in ids):
-            raise DecisionsRequired(name, records)
+    majors = versions.MAJORS
+    start = majors.index(source)
+    for old, new in zip(majors[start:], majors[start + 1 :]):
+        module = step_module(old, new)
+        try:
+            step = importlib.import_module(module).migrate
+        except ModuleNotFoundError as err:
+            if err.name != module:
+                raise
+            raise MigrationError(f"Migration {old.name} -> {new.name} is missing.")
 
         try:
-            values = {d.id: d.resolve(step_answers[d.id]) for d in decisions}
-        except DecisionError as err:
-            raise DecisionError(f"Migration step {name}: {err}") from err
+            data = step(data, decisions)
+        except DecisionsRequired as err:
+            raise DecisionsRequired(
+                f"Migration {old.name} -> {new.name} requires decisions."
+            ) from err
 
-        data = step.migrate(data, values)
         if not isinstance(data, new.root):
             raise MigrationError(
-                f"Migration step {name} returned {type(data).__name__} instead of "
-                f"the root model of schema major {new.name}."
+                f"Migration {old.name} -> {new.name} returned {type(data).__name__} "
+                f"instead of the root model of schema major {new.name}."
             )
-
     return data
