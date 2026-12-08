@@ -19,7 +19,6 @@ jobs:
       - name: Check changelog fragments
         env:
           TARGET: ${{ github.base_ref }}
-          SOURCE: ${{ github.head_ref }}
         run: |
           CHANGED=$(git diff --name-only "origin/$TARGET...HEAD")
           FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/)
@@ -30,25 +29,21 @@ jobs:
             exit 0
           fi
 
-          if grep -q '^src/rmmd/schema/' <<< "$CHANGED"; then
+          # the current schema major; frozen majors (src/rmmd/schema/_v*) are only
+          # changed to keep them working, which is a package change
+          if grep -q '^src/rmmd/schema/latest/' <<< "$CHANGED"; then
             if ! grep -qE '\.schema-(major|minor|equivalent)\.md$' <<< "$FRAGMENTS"; then
-              echo "::error::src/rmmd/schema/ changed: add changes/<PR number>.schema-{major,minor,equivalent}.md"
+              echo "::error::src/rmmd/schema/latest/ changed: add changes/<issue or PR number>.schema-{major,minor,equivalent}.md"
               exit 1
             fi
           elif grep -qE '\.schema-(major|minor)\.md$' <<< "$FRAGMENTS"; then
-            echo "::error::schema-major/schema-minor fragment, but src/rmmd/schema/ did not change"
+            echo "::error::schema-major/schema-minor fragment, but src/rmmd/schema/latest/ did not change"
             exit 1
           fi
 
-          if grep -v '^src/rmmd/schema/' <<< "$CHANGED" | grep -q '^src/rmmd/'; then
+          if grep -v '^src/rmmd/schema/latest/' <<< "$CHANGED" | grep -q '^src/rmmd/'; then
             if ! grep -qE '\.package-(breaking|feature|fix|internal)\.md$' <<< "$FRAGMENTS"; then
-              echo "::error::src/rmmd/ changed: add changes/<PR number>.package-{breaking,feature,fix,internal}.md"
+              echo "::error::src/rmmd/ changed: add changes/<issue or PR number>.package-{breaking,feature,fix,internal}.md"
               exit 1
             fi
-          fi
-
-          # breaking changes are collected on the branch of the next major (e.g. v2, or v0_2 during the beta)
-          if grep -q '\.schema-major\.md$' <<< "$FRAGMENTS" && [[ "$TARGET" == main && ! "$SOURCE" =~ ^v[0-9_]+$ ]]; then
-            echo "::error::schema-major fragments must target the branch of the next major (e.g. v2)"
-            exit 1
           fi

@@ -6,7 +6,7 @@ from typing import Any
 
 import click
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from rmmd.versioning import versions
 from rmmd.versioning.migration import (
@@ -41,10 +41,10 @@ def rmmd():
 ##############################################################################
 
 
-def _load(file: Path) -> tuple[BaseModel, str, Major]:
+def _load(file: Path) -> tuple[dict[str, Any], str, Major]:
     """Read and validate an RMMD file against the schema major of its version.
 
-    :return: validated data, schema version of the file and its major
+    :return: content of the file, its schema version and its major
     :raises click.ClickException: if the file cannot be read, its version is not
         supported, or it is invalid
     """
@@ -61,22 +61,14 @@ def _load(file: Path) -> tuple[BaseModel, str, Major]:
         raise click.ClickException(f"{file}: {err}") from err
 
     try:
-        data = major.root.model_validate(content)
+        major.root.model_validate(content)
     except ValidationError as err:
         msg = f"{file} is not valid for schema version {major.version}:\n{err}"
         if note := newer_minor_note(version, major):
             msg += f"\n\nNote: {note}"
         raise click.ClickException(msg) from err
 
-    return data, version, major
-
-
-def _dump(data: BaseModel, major: Major) -> str:
-    """Serialize data to YAML with the latest schema version of its major."""
-    content = data.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    content.pop("schema_version", None)
-    content = {"schema_version": major.version, **content}  # version first
-    return yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
+    return content, version, major
 
 
 ##############################################################################
@@ -141,7 +133,7 @@ def migrate_command(model_file: Path, output: Path | None, decisions_file: Path 
       1  error, e.g., invalid MODEL_FILE or decisions file
       3  decisions required
     """
-    data, version, source = _load(model_file)
+    content, version, source = _load(model_file)
     if note := newer_minor_note(version, source):
         # the file may contain data that this version of rmmd cannot represent
         raise click.ClickException(f"Cannot migrate {model_file}. {note}")
@@ -152,7 +144,7 @@ def migrate_command(model_file: Path, output: Path | None, decisions_file: Path 
     try:
         if decisions_file.exists():
             decisions.answers = read_decisions(decisions_file)
-        migrated = migrate(data, source, decisions)
+        migrated = migrate(content, decisions)
     except DecisionsRequired as err:
         command = [
             "rmmd",
@@ -182,7 +174,7 @@ def migrate_command(model_file: Path, output: Path | None, decisions_file: Path 
         raise click.ClickException(str(err)) from err
 
     target = versions.MAJORS[-1]
-    migrated_yaml = _dump(migrated, target)
+    migrated_yaml = yaml.safe_dump(migrated, sort_keys=False, allow_unicode=True)
     if output is None:
         click.echo(migrated_yaml, nl=False)
     else:

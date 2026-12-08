@@ -1,20 +1,36 @@
-"""Migration of RMMD data between schema majors.
+"""Migration of RMMD files between schema majors.
 
 Data is migrated one major at a time (e.g., 1 -> 2 -> 3). Within a major, no
 migration is needed because minors are backward compatible.
 
+Migration steps convert plain data (the parsed YAML content of a file) instead of
+Pydantic models of the old and the new major. Before each step, the data is
+validated against the frozen schema package of the old major, and afterwards
+against the schema of the new major, but the step itself never touches these
+models. Frozen schema packages are old code that only keeps working as long as
+Pydantic and Python stay compatible with it. If keeping a frozen package working
+becomes too much maintenance work (e.g., after a Pydantic or Python update), it can
+be dropped or replaced by a JSON Schema without rewriting any migration step.
+Database migration tools such as Alembic or Django's migrations follow the same
+pattern: migrations operate on the stored data, not on the current models.
+
 Adding a migration step
 =======================
 
-A step migrates the latest minor of one major to the next major. It is a function
-``migrate`` in a module of this package named after the two majors, e.g.,
-``rmmd/versioning/v1_to_v2.py`` (beta: ``v0_1_to_v0_2.py``)::
+A step migrates the latest minor of one major to the first minor of the next major.
+The first pull request that breaks the schema adds the step for the next release as
+a function ``migrate`` in a module of this package named after the two majors, e.g.,
+``rmmd/versioning/v1_to_v2.py`` (beta: ``v0_1_to_v0_2.py``). Later breaking pull
+requests extend it. Test cases go into ``tests/migration/v1_to_v2/``, see
+"Migration steps" in ``CONTRIBUTING.md``::
 
-    from rmmd.schema import latest, v1
+    from typing import Any
+
     from rmmd.versioning.migration import Decisions, Question
 
-    def migrate(data: v1.root.Root, decisions: Decisions) -> latest.root.Root:
+    def migrate(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
         '''Describe what changes between the majors and how data is migrated.'''
+        species = content.get("species", {})
         # independent questions are asked together
         splits = decisions.ask_all([
             Question(
@@ -23,36 +39,40 @@ A step migrates the latest minor of one major to the next major. It is a functio
                 "Should it be split into several species?",
                 ["yes", "no"],
             )
-            for name in data.species
+            for name in species
         ])
         # follow-up questions are only asked once the first ones are answered
         parts = decisions.ask_all([
             Question(f"parts-{name}", f"Into how many species is {name} split?", ["2", "3"])
-            for name, split in zip(data.species, splits)
+            for name, split in zip(species, splits)
             if split == "yes"
         ])
         ...
-        return latest.root.Root(...)
+        return content
 
-The step must not modify ``data``. If it needs input from the user, it asks
-questions with :meth:`Decisions.ask_all` or :meth:`Decisions.ask`. If a question is
-not answered yet, these methods abort the step, and all questions asked so far are
-written to a decisions file for the user, see ``rmmd migrate --help``. Do not catch
-:class:`DecisionsRequired` in a step. Once the new major is frozen as well (here:
-``rmmd.schema.v2``), replace ``latest`` by the frozen package in the step.
+``content`` is valid for the latest minor of the old major. It is a copy, so the
+step may modify and return it. The step does not need to update
+``schema_version``. If it needs input from the user, it asks questions with
+:meth:`Decisions.ask_all` or :meth:`Decisions.ask`. If a question is not answered
+yet, these methods abort the step, and all questions asked so far are written to a
+decisions file for the user, see ``rmmd migrate --help``. Do not catch
+:class:`DecisionsRequired` in a step. Steps must not import schema packages, so that
+they keep working if a frozen package is dropped (see above).
 """
 
+import copy
 import importlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import yaml
-from pydantic import BaseModel
+from pydantic import ValidationError
 
 from . import versions
-from .versions import Major
+from .versions import Major, find_major, format_version, read_version
 
 TODO = "TODO"
 """placeholder for answers in the decisions file"""
@@ -190,44 +210,83 @@ def format_decisions(questions: Sequence[Question], header: str) -> str:
 def step_module(old: Major, new: Major) -> str:
     """Name of the module that migrates ``old`` to ``new``, e.g.,
     ``rmmd.versioning.v0_1_to_v0_2``."""
-    return (
-        f"{__package__}.v{old.name.replace('.', '_')}_to_v{new.name.replace('.', '_')}"
-    )
+    return step_module_name(old.name, new.name)
 
 
-def migrate(data: BaseModel, source: Major, decisions: Decisions) -> BaseModel:
-    """Migrate data to the latest major, one major at a time.
+def step_module_name(old: str, new: str) -> str:
+    """Name of the module that migrates the major named ``old`` to the major named
+    ``new``, e.g., ``("0.1", "0.2")`` -> ``rmmd.versioning.v0_1_to_v0_2``."""
+    return f"{__package__}.v{old.replace('.', '_')}_to_v{new.replace('.', '_')}"
 
-    :param data: validated data in the latest minor of ``source``
-    :param source: major of ``data``
+
+def run_step(
+    content: dict[str, Any], old: Major, new: Major, decisions: Decisions
+) -> dict[str, Any]:
+    """Migrate data from the latest minor of ``old`` to the first minor of ``new``.
+
+    :param content: data of the major ``old``; not modified
+    :param decisions: answers of the user; collects the questions of the step
+    :return: migrated data, valid for ``new``
+    :raises pydantic.ValidationError: if ``content`` is not valid for ``old``
+    :raises DecisionsRequired: if the step asked questions that are not answered
+    :raises DecisionError: if an answer is invalid
+    :raises MigrationError: if the step is missing or returns invalid data
+    """
+    old.root.model_validate(content)
+
+    module = step_module(old, new)
+    try:
+        step = importlib.import_module(module).migrate
+    except ModuleNotFoundError as err:
+        if err.name != module:
+            raise
+        raise MigrationError(f"Migration {old.name} -> {new.name} is missing.")
+
+    try:
+        migrated = step(copy.deepcopy(content), decisions)
+    except DecisionsRequired as err:
+        raise DecisionsRequired(
+            f"Migration {old.name} -> {new.name} requires decisions."
+        ) from err
+
+    migrated = _with_version(migrated, format_version(new.name, 0))
+    try:
+        new.root.model_validate(migrated)
+    except ValidationError as err:
+        raise MigrationError(
+            f"Migration {old.name} -> {new.name} produced invalid data. This is a bug "
+            f"in rmmd, please report it.\n{err}"
+        ) from err
+    return migrated
+
+
+def migrate(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
+    """Migrate data to the latest schema version, one major at a time.
+
+    :param content: data of an RMMD file, e.g., parsed from YAML; not modified
     :param decisions: answers of the user; collects the questions of all steps
-    :return: data in the latest major
-    :raises DecisionsRequired: if a step asked questions that are not answered (later
-        steps may ask more questions once these are answered)
+    :return: migrated data with the latest schema version; validate it with
+        :class:`rmmd.schema.latest.root.Root` to work with it
+    :raises SchemaVersionError: if the schema version of ``content`` is invalid or
+        not supported
+    :raises pydantic.ValidationError: if ``content`` is not valid for its schema
+        version
+    :raises DecisionsRequired: if a step asked questions that are not answered
+        (later steps may ask more questions once these are answered)
     :raises DecisionError: if an answer is invalid
     :raises MigrationError: if the migration is not possible
     """
+    source = find_major(read_version(content))
     majors = versions.MAJORS
     start = majors.index(source)
+    if start == len(majors) - 1:
+        source.root.model_validate(content)
     for old, new in zip(majors[start:], majors[start + 1 :]):
-        module = step_module(old, new)
-        try:
-            step = importlib.import_module(module).migrate
-        except ModuleNotFoundError as err:
-            if err.name != module:
-                raise
-            raise MigrationError(f"Migration {old.name} -> {new.name} is missing.")
+        content = run_step(content, old, new, decisions)
+    # minors are backward compatible
+    return _with_version(content, majors[-1].version)
 
-        try:
-            data = step(data, decisions)
-        except DecisionsRequired as err:
-            raise DecisionsRequired(
-                f"Migration {old.name} -> {new.name} requires decisions."
-            ) from err
 
-        if not isinstance(data, new.root):
-            raise MigrationError(
-                f"Migration {old.name} -> {new.name} returned {type(data).__name__} "
-                f"instead of the root model of schema major {new.name}."
-            )
-    return data
+def _with_version(content: dict[str, Any], version: str) -> dict[str, Any]:
+    """Copy of ``content`` with another schema version (at the same position)."""
+    return {**content, "schema_version": version}

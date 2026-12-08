@@ -1,0 +1,110 @@
+name: release
+
+# Releases (see "Releases" in CONTRIBUTING.md):
+# 1. A maintainer runs this workflow manually ("Run workflow" in the Actions tab). It
+#    bumps the versions, freezes the old schema major for a new major, builds the
+#    changelog and opens a release pull request.
+# 2. Once the release pull request is merged (it changes CHANGELOG.md), the merge
+#    commit is tagged and a GitHub release is created.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: "Package version (optional, default: computed from changes/)"
+        required: false
+        default: ""
+      schema_version:
+        description: "Schema version (optional, default: computed from changes/), e.g., to leave the beta"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags are needed to freeze the old schema major
+
+      - name: Set up Pixi
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          environments: dev
+
+      - name: Prepare the release
+        id: prepare
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+          SCHEMA_VERSION: ${{ inputs.schema_version }}
+        run: |
+          pixi run -e dev python tools/release.py prepare \
+            --package-version "$PACKAGE_VERSION" --schema-version "$SCHEMA_VERSION" \
+            >> "$GITHUB_OUTPUT"
+
+      # pull requests opened with GITHUB_TOKEN do not trigger the test workflow
+      - name: Test
+        run: pixi run -e dev pytest -v
+
+      - name: Open the release pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: release/v${{ steps.prepare.outputs.package_version }}
+          commit-message: Release ${{ steps.prepare.outputs.package_version }}
+          title: Release ${{ steps.prepare.outputs.package_version }} (schema ${{ steps.prepare.outputs.schema_version }})
+          body: |
+            Package version: ${{ steps.prepare.outputs.package_version }}
+            Schema version: ${{ steps.prepare.outputs.schema_version }}
+
+            Check `CHANGELOG.md` and, for a new schema major, the frozen copy of the old major in `src/rmmd/schema/`.
+            Merging this pull request tags the merge commit and creates the GitHub release.
+
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to check existing tags
+
+      - name: Read versions
+        id: versions
+        run: |
+          # same as `python tools/release.py versions`, but without installing rmmd
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import re
+          from pathlib import Path
+
+          pyproject = Path("pyproject.toml").read_text()
+          root = Path("src/rmmd/schema/latest/root.py").read_text()
+          print("package_version=" + re.search(r'^version = "([^"]*)"$', pyproject, re.M)[1])
+          print("schema_version=" + re.search(r'schema_version: .* = "([^"]*)"$', root, re.M)[1])
+          EOF
+
+      - name: Tag and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ steps.versions.outputs.package_version }}
+          SCHEMA_VERSION: ${{ steps.versions.outputs.schema_version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/v$PACKAGE_VERSION" > /dev/null; then
+            echo "v$PACKAGE_VERSION exists already, nothing to release"
+            exit 0
+          fi
+          # the schema tag is used to freeze the schema when the next major is released
+          if ! git rev-parse -q --verify "refs/tags/schema-v$SCHEMA_VERSION" > /dev/null; then
+            git tag "schema-v$SCHEMA_VERSION" "$GITHUB_SHA"
+            git push origin "schema-v$SCHEMA_VERSION"
+          fi
+          gh release create "v$PACKAGE_VERSION" --target "$GITHUB_SHA" \
+            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" --generate-notes

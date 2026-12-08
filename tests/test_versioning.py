@@ -1,16 +1,18 @@
 """Tests for schema version detection, migration and the related CLI commands."""
 
 import importlib
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 import yaml
 from click.testing import CliRunner
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from rmmd import schema
 from rmmd.cli import rmmd
 from rmmd.versioning import versions
 from rmmd.versioning.migration import (
@@ -22,13 +24,20 @@ from rmmd.versioning.migration import (
     format_decisions,
     migrate,
     read_decisions,
+    run_step,
     step_module,
 )
+from .test_migration_steps import run_case
 from rmmd.versioning.versions import (
     Major,
     SchemaVersionError,
+    format_version,
+    next_major,
+    package_name,
     parse_version,
     read_version,
+    version_key,
+    version_pattern,
 )
 
 _EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
@@ -42,56 +51,64 @@ _EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
 class _RootA(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Annotated[str, Field(pattern=r"^0\.1\.\d+b0?$")]
+    schema_version: Annotated[str, Field(pattern=r"^0\.1\.\d+b0?$")] = "0.1.0b"
     species: list[str] = []
 
 
 class _RootB(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Annotated[str, Field(pattern=r"^0\.2\.\d+b0?$")]
+    schema_version: Annotated[str, Field(pattern=r"^0\.2\.\d+b0?$")] = "0.2.1b"
     species: list[str] = []
 
 
 class _RootC(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Annotated[str, Field(pattern=r"^1\.\d+$")]
+    schema_version: Annotated[str, Field(pattern=r"^1\.\d+$")] = "1.0"
     species: dict[str, int] = {}
 
 
-def _a_to_b(data: _RootA, decisions: Decisions) -> _RootB:
+class _RootCPending(_RootC):
+    """_RootC before its release: the structure is new, the version is still old"""
+
+    schema_version: Annotated[str, Field(pattern=r"^0\.2\.\d+b0?$")] = "0.2.1b"
+
+
+class _RootC3(_RootC):
+    """a later minor of the major of _RootC"""
+
+    schema_version: Annotated[str, Field(pattern=r"^1\.\d+$")] = "1.3"
+
+
+def _a_to_b(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
     """Species are only kept if the user wants to keep them."""
+    species = content.get("species", [])
     keep = decisions.ask_all(
-        [
-            Question(f"keep-{name}", f"Keep {name}?", ["yes", "no"])
-            for name in data.species
-        ]
+        [Question(f"keep-{name}", f"Keep {name}?", ["yes", "no"]) for name in species]
     )
-    kept = [name for name, answer in zip(data.species, keep) if answer == "yes"]
-    return _RootB(schema_version="0.2.1b", species=kept)
+    content["species"] = [name for name, a in zip(species, keep) if a == "yes"]
+    return content
 
 
-def _b_to_c(data: _RootB, decisions: Decisions) -> _RootC:
+def _b_to_c(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
     """Each species gets a number of isomers chosen by the user, if it has any."""
+    species = content.get("species", [])
     has_isomers = decisions.ask_all(
-        [
-            Question(f"has-isomers-{name}", "Isomers?", ["yes", "no"])
-            for name in data.species
-        ]
+        [Question(f"has-isomers-{name}", "Isomers?", ["yes", "no"]) for name in species]
     )
     # follow-up question
-    with_isomers = [n for n, a in zip(data.species, has_isomers) if a == "yes"]
+    with_isomers = [n for n, a in zip(species, has_isomers) if a == "yes"]
     isomers = decisions.ask_all(
         [
             Question(f"isomers-{name}", "How many\nisomers?", ["2", "3"])
             for name in with_isomers
         ]
     )
-    species = dict.fromkeys(data.species, 1) | dict(
+    content["species"] = dict.fromkeys(species, 1) | dict(
         zip(with_isomers, map(int, isomers))
     )
-    return _RootC(schema_version="1.0", species=species)
+    return content
 
 
 def _module(name: str, **attributes) -> ModuleType:
@@ -103,18 +120,22 @@ def _module(name: str, **attributes) -> ModuleType:
 @pytest.fixture
 def toy_majors(monkeypatch):
     """Replace the supported schema majors and migration steps by toys."""
-    majors = (Major("0.1.0b", "toy_a"), Major("0.2.1b", "toy_b"), Major("1.0", "toy_c"))
-    modules = [
-        _module("toy_a.root", Root=_RootA),
-        _module("toy_b.root", Root=_RootB),
-        _module("toy_c.root", Root=_RootC),
-        _module(step_module(majors[0], majors[1]), migrate=_a_to_b),
-        _module(step_module(majors[1], majors[2]), migrate=_b_to_c),
-    ]
-    for module in modules:
-        monkeypatch.setitem(sys.modules, module.__name__, module)
+    roots = {"toy_a": _RootA, "toy_b": _RootB, "toy_c": _RootC, "toy_c3": _RootC3,
+             "toy_c_pending": _RootCPending}  # fmt: skip
+    for package, root in roots.items():
+        monkeypatch.setitem(sys.modules, f"{package}.root", _module("root", Root=root))
+    majors = (Major("toy_a"), Major("toy_b"), Major("toy_c"))
+    for old, new, step in [(*majors[:2], _a_to_b), (*majors[1:], _b_to_c)]:
+        monkeypatch.setitem(
+            sys.modules, step_module(old, new), _module("s", migrate=step)
+        )
     monkeypatch.setattr(versions, "MAJORS", majors)
     return majors
+
+
+def _write(path: Path, content: str) -> Path:
+    path.write_text(content, encoding="utf-8")
+    return path
 
 
 def _runner() -> CliRunner:
@@ -154,11 +175,48 @@ def test_read_version_requires_version():
         read_version({"metadata": {}})
 
 
-def test_supported_majors_are_consistent():
-    for major in versions.MAJORS:
-        # the root model must accept the version written by this package
-        field = major.root.model_fields["schema_version"]
-        TypeAdapter(Annotated[field.annotation, field]).validate_python(major.version)
+@pytest.mark.parametrize(
+    "name, minor, version, key, next_name",
+    [("0.1", 0, "0.1.0b", (0, 1, 0), "0.2"), ("0.12", 3, "0.12.3b", (0, 12, 3), "0.13"),
+     ("1", 0, "1.0", (1, 0, 0), "2"), ("2", 10, "2.10", (2, 0, 10), "3")],
+)  # fmt: skip
+def test_version_helpers(name, minor, version, key, next_name):
+    assert format_version(name, minor) == version
+    assert parse_version(version) == (name, minor)
+    assert version_key(version) == key
+    assert next_major(name) == next_name
+
+
+def test_version_keys_sort_numerically():
+    versions_ = ["1.0", "0.10.0b", "0.2.3b", "0.2.10b", "10.1", "2.0"]
+    assert sorted(versions_, key=version_key) == [
+        "0.2.3b", "0.2.10b", "0.10.0b", "1.0", "2.0", "10.1"
+    ]  # fmt: skip
+
+
+def test_majors_are_found(tmp_path, monkeypatch):
+    for name in ["latest", "_v1", "_v0_10", "_v0_2", "_vfoo", "other"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").touch()
+    monkeypatch.setattr(schema, "__path__", [str(tmp_path)])
+    packages = [major.package for major in versions._find_majors()]
+    assert packages == [
+        "rmmd.schema._v0_2", "rmmd.schema._v0_10", "rmmd.schema._v1", "rmmd.schema.latest"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("major", versions.MAJORS, ids=lambda major: major.package)
+def test_supported_major_is_consistent(major: Major):
+    field = major.root.model_fields["schema_version"]
+    patterns = [m.pattern for m in field.metadata if hasattr(m, "pattern")]
+    # the release pipeline relies on this pattern and on the default
+    assert patterns == [version_pattern(major.name)]
+    assert parse_version(major.version)  # the default is the version written
+    if major is not versions.MAJORS[-1]:
+        assert major.package == f"rmmd.schema.{package_name(major.name)}"
+
+
+def test_supported_steps_exist():
     for old, new in zip(versions.MAJORS, versions.MAJORS[1:]):
         importlib.import_module(step_module(old, new))
 
@@ -222,51 +280,127 @@ def test_decisions_file_must_be_mapping(tmp_path):
 def test_migrate_one_step_at_a_time(toy_majors):
     answers = {"keep-A": "yes", "keep-B": "yes", "keep-C": "no",
                "has-isomers-A": "yes", "has-isomers-B": "no", "isomers-A": "3"}  # fmt: skip
-    data = _RootA(schema_version="0.1.0b", species=["A", "B", "C"])
-    result = migrate(data, toy_majors[0], Decisions(answers))
-    assert result == _RootC(schema_version="1.0", species={"A": 3, "B": 1})
+    content = {"schema_version": "0.1.0b", "species": ["A", "B", "C"]}
+    result = migrate(content, Decisions(answers))
+    assert result == {"schema_version": "1.0", "species": {"A": 3, "B": 1}}
+    assert content == {"schema_version": "0.1.0b", "species": ["A", "B", "C"]}
 
 
 def test_migrate_asks_step_by_step(toy_majors):
-    data = _RootA(schema_version="0.1.0b", species=["A", "B"])
+    content = {"schema_version": "0.1.0b", "species": ["A", "B"]}
 
     decisions = Decisions()
     with pytest.raises(DecisionsRequired, match="0.1 -> 0.2"):
-        migrate(data, toy_majors[0], decisions)
+        migrate(content, decisions)
     assert list(decisions.questions) == ["keep-A", "keep-B"]
 
     # questions of the second step depend on the result of the first step
     decisions = Decisions({"keep-A": "yes", "keep-B": "no"})
     with pytest.raises(DecisionsRequired, match="0.2 -> 1"):
-        migrate(data, toy_majors[0], decisions)
+        migrate(content, decisions)
     assert [q.id for q in decisions.missing] == ["has-isomers-A"]
 
     # follow-up questions are only asked after the question they depend on
     decisions = Decisions({"keep-A": "yes", "keep-B": "no", "has-isomers-A": "yes"})
     with pytest.raises(DecisionsRequired, match="0.2 -> 1"):
-        migrate(data, toy_majors[0], decisions)
+        migrate(content, decisions)
     assert [q.id for q in decisions.missing] == ["isomers-A"]
 
 
-def test_migrate_latest_is_noop(toy_majors):
-    data = _RootC(schema_version="1.0")
-    assert migrate(data, toy_majors[2], Decisions()) is data
+def test_migrate_latest_bumps_minor(toy_majors, monkeypatch):
+    monkeypatch.setattr(versions, "MAJORS", (*toy_majors[:2], Major("toy_c3")))
+    content = {"schema_version": "1.0", "species": {"A": 2}}
+    assert migrate(content, Decisions()) == {
+        "schema_version": "1.3",
+        "species": {"A": 2},
+    }
+
+
+def test_migrate_validates_input(toy_majors):
+    with pytest.raises(ValidationError):
+        migrate({"schema_version": "0.1.0b", "foo": 1}, Decisions())
+    with pytest.raises(ValidationError):
+        migrate({"schema_version": "1.0", "foo": 1}, Decisions())
+
+
+def test_migrate_rejects_unsupported_major(toy_majors):
+    with pytest.raises(SchemaVersionError, match="Schema major 3 is not supported"):
+        migrate({"schema_version": "3.0"}, Decisions())
+
+
+def test_run_step_sets_first_minor(toy_majors):
+    content = {"schema_version": "0.2.1b", "species": []}
+    result = run_step(content, toy_majors[1], toy_majors[2], Decisions())
+    assert result == {"schema_version": "1.0", "species": {}}
+
+
+def test_run_step_rejects_invalid_result(toy_majors, monkeypatch):
+    def broken(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
+        return content  # species is still a list
+
+    step = _module("step", migrate=broken)
+    monkeypatch.setitem(sys.modules, step_module(toy_majors[1], toy_majors[2]), step)
+    with pytest.raises(MigrationError, match="0.2 -> 1 produced invalid data"):
+        run_step(
+            {"schema_version": "0.2.1b", "species": ["A"]},
+            toy_majors[1],
+            toy_majors[2],
+            Decisions(),
+        )
 
 
 def test_migrate_reports_missing_step(toy_majors, monkeypatch):
     monkeypatch.delitem(sys.modules, step_module(toy_majors[1], toy_majors[2]))
     with pytest.raises(MigrationError, match="Migration 0.2 -> 1 is missing"):
-        migrate(_RootB(schema_version="0.2.0b"), toy_majors[1], Decisions())
+        migrate({"schema_version": "0.2.0b"}, Decisions())
+
+
+def _write_case(directory: Path, content: str, expected: str, decisions: str = ""):
+    directory.mkdir(parents=True, exist_ok=True)
+    _write(directory / "case.yaml", content)
+    _write(directory / "case.expected.yaml", expected)
+    if decisions:
+        _write(directory / "case.decisions.yaml", decisions)
+    return directory / "case.yaml"
+
+
+def test_run_case_of_released_step(tmp_path, toy_majors):
+    case = _write_case(
+        tmp_path / "v0_1_to_v0_2",
+        "schema_version: 0.1.0b\nspecies: [A, B]\n",
+        "schema_version: 0.2.0b\nspecies: [B]\n",
+        "decisions:\n  keep-A: {decision: no}\n  keep-B: {decision: yes}\n",
+    )
+    result, expected = run_case(case)
+    assert result == expected
+
+
+def test_run_case_of_pending_step(tmp_path, toy_majors, monkeypatch):
+    # the step 0.2 -> 1 is not released yet
+    monkeypatch.setattr(versions, "MAJORS", (Major("toy_a"), Major("toy_c_pending")))
+    case = _write_case(
+        tmp_path / "v0_2_to_v1",
+        "schema_version: 0.2.0b\nspecies: [A]\n",
+        "schema_version: '1.0'\nspecies: {A: 1}\n",
+        "decisions:\n  has-isomers-A: {decision: no}\n",
+    )
+    result, expected = run_case(case)
+    assert result == expected
+
+
+def test_run_case_shows_missing_decisions(tmp_path, toy_majors):
+    case = _write_case(
+        tmp_path / "v0_1_to_v0_2",
+        "schema_version: 0.1.0b\nspecies: [A]\n",
+        "schema_version: 0.2.0b\nspecies: [A]\n",
+    )
+    with pytest.raises(pytest.fail.Exception, match='(?s)"keep-A":.*TODO'):
+        run_case(case)
 
 
 ##############################################################################
 # CLI
 ##############################################################################
-
-
-def _write(path: Path, content: str) -> Path:
-    path.write_text(content, encoding="utf-8")
-    return path
 
 
 def test_cli_validate_example():
@@ -283,7 +417,14 @@ def test_cli_validate_unsupported_major(tmp_path):
 
 
 def test_cli_validate_newer_minor(tmp_path):
-    minimal = (_EXAMPLES_DIR / "minimal.yaml").read_text().replace("0.1.0b0", "0.1.7b")
+    latest = versions.MAJORS[-1]
+    newer = format_version(latest.name, latest.minor + 1)
+    minimal = re.sub(
+        "^schema_version:.*$",
+        f"schema_version: '{newer}'",
+        (_EXAMPLES_DIR / "minimal.yaml").read_text(),
+        flags=re.MULTILINE,
+    )
     file = _write(tmp_path / "f.yaml", minimal)
     result = _runner().invoke(rmmd, ["validate", str(file)])
     assert result.exit_code == 0, result.output
@@ -352,7 +493,7 @@ def test_cli_migrate_invalid_answer(tmp_path, toy_majors):
 
 
 def test_cli_migrate_latest_bumps_minor(tmp_path, toy_majors, monkeypatch):
-    monkeypatch.setattr(versions, "MAJORS", (*toy_majors[:2], Major("1.3", "toy_c")))
+    monkeypatch.setattr(versions, "MAJORS", (*toy_majors[:2], Major("toy_c3")))
     file = _write(tmp_path / "f.yaml", "schema_version: '1.0'\nspecies: {A: 2}\n")
     result = _runner().invoke(rmmd, ["migrate", str(file)])
     assert result.exit_code == 0, result.output

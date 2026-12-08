@@ -1,26 +1,39 @@
 """Schema majors supported by this package and schema versions of RMMD files.
 
-See "Branching & Versioning" in ``CONTRIBUTING.md``. In short: the package contains
-the latest minor of each supported schema major. The current major lives in
-:mod:`rmmd.schema.latest`, older majors are frozen in ``rmmd.schema.v<major>``
-(``rmmd.schema.v0_<major>`` during the beta phase).
+See "Versioning" in ``CONTRIBUTING.md``. In short: the package contains the latest
+minor of each supported schema major. The current major lives in
+:mod:`rmmd.schema.latest`, older majors are frozen in private packages
+``rmmd.schema._v<major>`` (``rmmd.schema._v0_<major>`` during the beta phase), which
+are created by the release pipeline. The supported majors are found by looking for
+these packages, so :data:`MAJORS` never has to be edited by hand.
 """
 
 import importlib
+import pkgutil
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from pydantic import BaseModel
+
+import rmmd.schema
 
 _BETA = re.compile(r"^0\.(?P<major>[1-9]\d*)\.(?P<minor>\d+)b0?$")
 """beta versions: ``0.<major>.<minor>b`` (``0.<major>.<minor>b0`` is also accepted)"""
 _RELEASE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<minor>\d+)$")
 """release versions: ``<major>.<minor>``"""
+_FROZEN_PACKAGE = re.compile(r"^_v(?P<name>\d+(_\d+)?)$")
+"""name of a frozen schema package, e.g., ``_v2`` or ``_v0_1``"""
 
 
 class SchemaVersionError(ValueError):
     """Raised if a schema version is malformed or not supported."""
+
+
+##############################################################################
+# Version strings
+##############################################################################
 
 
 def parse_version(version: str) -> tuple[str, int]:
@@ -40,14 +53,79 @@ def parse_version(version: str) -> tuple[str, int]:
     )
 
 
+def major_key(name: str) -> tuple[int, int]:
+    """Sort key of the name of a major, e.g., ``"0.2"`` -> ``(0, 2)``, ``"2"`` ->
+    ``(2, 0)``
+
+    :raises SchemaVersionError: if ``name`` is malformed
+    """
+    parse_version(format_version(name, 0))  # check the name
+    if name.startswith("0."):
+        return 0, int(name[2:])
+    return int(name), 0
+
+
+def version_key(version: str) -> tuple[int, int, int]:
+    """Sort key of a schema version, e.g., ``"0.2.1b"`` -> ``(0, 2, 1)``
+
+    :raises SchemaVersionError: if ``version`` is malformed
+    """
+    name, minor = parse_version(version)
+    return *major_key(name), minor
+
+
+def format_version(name: str, minor: int) -> str:
+    """Schema version of a minor of a major, e.g., ``("0.2", 1)`` -> ``"0.2.1b"``,
+    ``("2", 1)`` -> ``"2.1"``
+    """
+    return f"{name}.{minor}b" if name.startswith("0.") else f"{name}.{minor}"
+
+
+def next_major(name: str) -> str:
+    """Name of the major following a major, e.g., ``"0.1"`` -> ``"0.2"``, ``"1"`` ->
+    ``"2"``
+
+    Leaving the beta phase (e.g., ``"0.3"`` -> ``"1"``) has to be done explicitly.
+    """
+    beta, major = major_key(name)
+    return f"0.{major + 1}" if beta == 0 else str(beta + 1)
+
+
+def version_pattern(name: str) -> str:
+    """Regular expression for all versions of a major, as used for
+    ``schema_version`` in the root model of the major."""
+    if name.startswith("0."):
+        return rf"^0\.{name[2:]}\.\d+b0?$"
+    return rf"^{name}\.\d+$"
+
+
+def package_name(name: str) -> str:
+    """Name of the frozen package of a major, e.g., ``"0.1"`` -> ``"_v0_1"``"""
+    return f"_v{name.replace('.', '_')}"
+
+
+##############################################################################
+# Supported majors
+##############################################################################
+
+
 @dataclass(frozen=True)
 class Major:
     """A schema major supported by this package."""
 
-    version: str
-    """latest schema version of this major, i.e., the one written by this package"""
     package: str
-    """package containing the schema of :attr:`version`"""
+    """package containing the schema, e.g., ``"rmmd.schema.latest"``"""
+
+    @cached_property
+    def root(self) -> type[BaseModel]:
+        """root model of the schema (imported on first use)"""
+        return importlib.import_module(f"{self.package}.root").Root
+
+    @cached_property
+    def version(self) -> str:
+        """latest schema version of this major, i.e., the one written by this package
+        (the default of ``schema_version`` in the root model)"""
+        return self.root.model_fields["schema_version"].default
 
     @property
     def name(self) -> str:
@@ -59,19 +137,21 @@ class Major:
         """latest minor of this major"""
         return parse_version(self.version)[1]
 
-    @property
-    def root(self) -> type[BaseModel]:
-        """root model of the schema (imported on first use)"""
-        return importlib.import_module(f"{self.package}.root").Root
+
+def _find_majors() -> tuple[Major, ...]:
+    """Find the schema packages: frozen packages, oldest first, then ``latest``."""
+    frozen = []
+    for module in pkgutil.iter_modules(rmmd.schema.__path__):
+        if module.ispkg and (match := _FROZEN_PACKAGE.match(module.name)):
+            name = match["name"].replace("_", ".")
+            frozen.append((major_key(name), f"{rmmd.schema.__name__}.{module.name}"))
+    packages = [package for _, package in sorted(frozen)]
+    packages.append(f"{rmmd.schema.__name__}.latest")
+    return tuple(Major(package) for package in packages)
 
 
-MAJORS: tuple[Major, ...] = (
-    # oldest first. On the release of a new major, its predecessor is frozen, e.g.:
-    #   Major("0.1.3b", "rmmd.schema.v0_1"),
-    #   Major("0.2.0b", "rmmd.schema.latest"),
-    Major("0.1.0b", "rmmd.schema.latest"),
-)
-"""all schema majors supported by this package"""
+MAJORS: tuple[Major, ...] = _find_majors()
+"""all schema majors supported by this package, oldest first"""
 
 
 def find_major(version: str) -> Major:

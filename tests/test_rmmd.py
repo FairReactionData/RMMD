@@ -56,16 +56,15 @@ _errors_during_setup: list[tuple[str, str]] = []
 """list of files that could not be loaded"""
 
 
-def _import_model(name: str, version: str) -> type[BaseModel]:
+def _import_model(name: str) -> type[BaseModel]:
     """Get a model by its name
 
-    :param name: dotted path relative to the schema version package, e.g.
+    :param name: dotted path relative to ``rmmd.schema.latest``, e.g.
         ``metadata.Reference``
-    :param version: name of the schema version package, e.g. ``latest`` or ``v0_1``
     """
     parts = name.split(".")
     class_name = parts[-1]
-    module_name = ".".join(["rmmd", "schema", version] + parts[:-1])
+    module_name = ".".join(["rmmd", "schema", "latest"] + parts[:-1])
 
     module = importlib.import_module(module_name)
     model = getattr(module, class_name)
@@ -132,9 +131,7 @@ def _load_test_cases():
         data = content[1]
 
         try:
-            # test cases are grouped by schema version: rmmd/<version>/...
-            version = metadata.relative_path.parts[0]
-            model = _import_model(metadata.schema_part, version)
+            model = _import_model(metadata.schema_part)
         except (ImportError, AttributeError) as err:
             _errors_during_setup.append(
                 (file, f"Could not import model {metadata.schema_part}: {err}")
