@@ -23,7 +23,7 @@ jobs:
           TARGET: ${{ github.base_ref }}
         run: |
           CHANGED=$(git diff --name-only "origin/$TARGET...HEAD")
-          FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/)
+          FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/ ':!changes/README.md')
           echo "Added fragments: $FRAGMENTS"
 
           # <number>.<type>.md, optionally with a counter: <number>.<type>.<n>.md
