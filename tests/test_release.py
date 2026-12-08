@@ -10,12 +10,15 @@ from tools import release
 from tools.release import (
     ReleaseError,
     bump_package_version,
+    fragment_types,
     next_schema_version,
     prepare,
 )
 
+_build_changelog = release.build_changelog
+
 _ROOT_MODULE = '''class Root(RmmdBaseModel, extra="forbid"):
-    schema_version: Annotated[str, Field(pattern=r"^0\\.1\\.\\d+b0?$")] = "0.1.0b0"
+    schema_version: Annotated[str, Field(pattern=r"^0\\.1\\.\\d+b0?$")] = "0.1.0b"
     """version of the schema used"""
 '''
 
@@ -27,11 +30,11 @@ _ROOT_MODULE = '''class Root(RmmdBaseModel, extra="forbid"):
 
 @pytest.mark.parametrize(
     "types, version, expected",
-    [({"package-internal", "schema-equivalent"}, "0.1.0b", "0.1.0b"),
-     ({"package-fix"}, "0.1.0b", "0.1.1b"),
-     ({"package-fix", "schema-minor"}, "0.1.3b", "0.2.0b"),
+    [({"package-internal", "schema-equivalent"}, "0.1.0", "0.1.0"),
+     ({"package-fix"}, "0.1.0", "0.1.1"),
+     ({"package-fix", "schema-minor"}, "0.1.3", "0.2.0"),
      ({"package-feature"}, "1.2.3", "1.3.0"),
-     ({"schema-major", "package-fix"}, "0.1.3b", "0.2.0b"),
+     ({"schema-major", "package-fix"}, "0.1.3", "0.2.0"),
      ({"package-breaking"}, "1.2.3", "2.0.0")],
 )  # fmt: skip
 def test_bump_package_version(types, version, expected):
@@ -40,7 +43,7 @@ def test_bump_package_version(types, version, expected):
 
 @pytest.mark.parametrize(
     "types, version, override, expected",
-    [({"schema-equivalent"}, "0.1.0b0", None, "0.1.0b0"),
+    [({"schema-equivalent"}, "0.1.0b", None, "0.1.0b"),
      ({"schema-minor"}, "0.1.0b0", None, "0.1.1b"),
      ({"schema-minor", "schema-major"}, "0.1.3b", None, "0.2.0b"),
      ({"schema-major"}, "1.4", None, "2.0"),
@@ -55,6 +58,20 @@ def test_next_schema_version_checks_override():
         next_schema_version("1.4", {"schema-minor"}, "1.3")
     with pytest.raises(ReleaseError, match="same major"):
         next_schema_version("1.4", {"schema-major"}, "1.5")
+
+
+def test_fragment_types(tmp_path):
+    for name in [
+        "README.md",
+        "1.package-fix.md",
+        "1.package-fix.1.md",
+        "+x.schema-major.md",
+    ]:
+        _write(tmp_path, f"changes/{name}", "")
+    assert fragment_types(tmp_path) == {"package-fix", "schema-major"}
+    _write(tmp_path, "changes/2.feature.md", "")
+    with pytest.raises(ReleaseError, match="Unknown type .* 2.feature.md"):
+        fragment_types(tmp_path)
 
 
 def test_versions_of_repository():
@@ -84,17 +101,19 @@ def _write(root: Path, path: str, content: str):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """Toy repository with a released version 0.1.0b (schema 0.1.0b0)."""
-    _write(tmp_path, "pyproject.toml", '[project]\nversion = "0.1.0b"\n')
+    """Toy repository with a released version 0.1.0 (schema 0.1.0b)."""
+    # pyproject.toml of the repository for the towncrier configuration
+    pyproject = (release.ROOT / "pyproject.toml").read_text()
+    _write(tmp_path, "pyproject.toml", pyproject)
+    release.write_package_version(tmp_path, "0.1.0")
     _write(tmp_path, "src/rmmd/schema/latest/root.py", _ROOT_MODULE)
     _write(tmp_path, "src/rmmd/schema/latest/keys.py", "# keys\n")
-    _write(tmp_path, "examples/minimal.yaml", "# comment\nschema_version: 0.1.0b0\n")
+    _write(tmp_path, "examples/minimal.yaml", "# comment\nschema_version: '0.1.0b'\n")
     _write(tmp_path, "changes/README.md", "# Changelog fragments\n")
     _git(tmp_path, "init", "--quiet")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "--quiet", "-m", "release")
-    _git(tmp_path, "tag", "v0.1.0b")
-    _git(tmp_path, "tag", "schema-v0.1.0b0")
+    _git(tmp_path, "tag", "v0.1.0")
     # unreleased changes on main
     _write(tmp_path, "src/rmmd/schema/latest/keys.py", "# new keys\n")
 
@@ -111,9 +130,9 @@ def _root_module(root: Path, package: str = "latest") -> str:
 
 def test_prepare_minor(repo):
     _write(repo, "changes/1.schema-minor.md", "Add field.\n")
-    assert prepare(repo) == ("0.2.0b", "0.1.1b")
+    assert prepare(repo) == ("0.2.0", "0.1.1b")
     assert 'pattern=r"^0\\.1\\.\\d+b0?$")] = "0.1.1b"' in _root_module(repo)
-    assert 'version = "0.2.0b"' in (repo / "pyproject.toml").read_text()
+    assert 'version = "0.2.0"' in (repo / "pyproject.toml").read_text()
     assert not (repo / "src/rmmd/schema/_v0_1").exists()
 
 
@@ -121,7 +140,7 @@ def test_prepare_major_freezes_last_release(repo):
     _write(repo, "changes/1.schema-major.md", "Remove field.\n")
     _write(repo, "changes/2.package-fix.md", "Fix.\n")
     _write(repo, "src/rmmd/versioning/v0_1_to_v0_2.py", "def migrate(c, d): ...\n")
-    assert prepare(repo) == ("0.2.0b", "0.2.0b")
+    assert prepare(repo) == ("0.2.0", "0.2.0b")
 
     assert 'pattern=r"^0\\.2\\.\\d+b0?$")] = "0.2.0b"' in _root_module(repo)
     # the frozen package is the released one, not the current one
@@ -155,7 +174,19 @@ def test_prepare_requires_relevant_fragments(repo):
 
 
 def test_prepare_first_release(repo):
-    _git(repo, "tag", "--delete", "v0.1.0b", "schema-v0.1.0b0")
+    _git(repo, "tag", "--delete", "v0.1.0")
     _write(repo, "changes/1.schema-major.md", "Remove field.\n")
-    assert prepare(repo) == ("0.1.0b", "0.1.0b0")
+    assert prepare(repo) == ("0.1.0", "0.1.0b")
     assert _root_module(repo) == _ROOT_MODULE
+
+
+def test_prepare_builds_changelog(repo, monkeypatch, capfd):
+    monkeypatch.setattr(release, "build_changelog", _build_changelog)
+    monkeypatch.setattr(release, "ROOT", repo)
+    _write(repo, "changes/42.package-fix.md", "Fix the thing.\n")
+    assert release.main(["prepare"]) == 0
+    # stdout is written to $GITHUB_OUTPUT by the release workflow
+    assert capfd.readouterr().out == "package_version=0.1.1\nschema_version=0.1.0b\n"
+    changelog = (repo / "CHANGELOG.md").read_text()
+    assert "0.1.1" in changelog and "Fix the thing." in changelog
+    assert not (repo / "changes/42.package-fix.md").exists()

@@ -5,7 +5,9 @@ name: release
 #    bumps the versions, freezes the old schema major for a new major, builds the
 #    changelog and opens a release pull request.
 # 2. Once the release pull request is merged (it changes CHANGELOG.md), the merge
-#    commit is tagged and a GitHub release is created.
+#    commit is tagged with v<package version> and a GitHub release is created.
+#    Tags and releases created with GITHUB_TOKEN do not trigger other workflows, so
+#    later publishing steps (e.g. PyPI) belong into the publish job.
 
 on:
   workflow_dispatch:
@@ -28,13 +30,14 @@ permissions:
 
 jobs:
   prepare:
-    if: github.event_name == 'workflow_dispatch'
+    # a release pull request into another branch would not be published
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # tags are needed to freeze the old schema major
+          fetch-depth: 0 # the tag of the last release is needed to freeze the old major
 
       - name: Set up Pixi
         uses: prefix-dev/setup-pixi@v0.8.1
@@ -51,7 +54,8 @@ jobs:
             --package-version "$PACKAGE_VERSION" --schema-version "$SCHEMA_VERSION" \
             >> "$GITHUB_OUTPUT"
 
-      # pull requests opened with GITHUB_TOKEN do not trigger the test workflow
+      # pull requests opened with GITHUB_TOKEN do not trigger the other workflows (see
+      # "Releases" in CONTRIBUTING.md)
       - name: Test
         run: pixi run -e dev pytest -v
 
@@ -80,7 +84,7 @@ jobs:
       - name: Read versions
         id: versions
         run: |
-          # same as `python tools/release.py versions`, but without installing rmmd
+          # read without installing rmmd
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import re
           from pathlib import Path
@@ -101,10 +105,12 @@ jobs:
             echo "v$PACKAGE_VERSION exists already, nothing to release"
             exit 0
           fi
-          # the schema tag is used to freeze the schema when the next major is released
-          if ! git rev-parse -q --verify "refs/tags/schema-v$SCHEMA_VERSION" > /dev/null; then
-            git tag "schema-v$SCHEMA_VERSION" "$GITHUB_SHA"
-            git push origin "schema-v$SCHEMA_VERSION"
+          # a pull request merged while the release pull request was open would be
+          # released without being in the changelog
+          if FRAGMENTS=$(find changes -name '*.md' ! -name README.md | grep .); then
+            echo "::error::Fragments not in the changelog of $PACKAGE_VERSION: $FRAGMENTS. Start the release workflow again to release them (version $PACKAGE_VERSION is skipped)."
+            exit 1
           fi
           gh release create "v$PACKAGE_VERSION" --target "$GITHUB_SHA" \
-            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" --generate-notes
+            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" \
+            --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/v$PACKAGE_VERSION/CHANGELOG.md)."

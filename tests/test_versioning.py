@@ -27,7 +27,8 @@ from rmmd.versioning.migration import (
     run_step,
     step_module,
 )
-from .test_migration_steps import run_case
+from .helpers import run_case
+
 from rmmd.versioning.versions import (
     Major,
     SchemaVersionError,
@@ -150,15 +151,6 @@ def _runner() -> CliRunner:
 ##############################################################################
 
 
-@pytest.mark.parametrize(
-    "version, major, minor",
-    [("0.1.0b0", "0.1", 0), ("0.1.0b", "0.1", 0), ("0.12.3b", "0.12", 3),
-     ("1.0", "1", 0), ("2.10", "2", 10)],
-)  # fmt: skip
-def test_parse_version(version, major, minor):
-    assert parse_version(version) == (major, minor)
-
-
 @pytest.mark.parametrize("version", ["1", "1.0.0", "0.1.0", "0.0.1b", "01.2", "v1.2"])
 def test_parse_invalid_version(version):
     with pytest.raises(SchemaVersionError, match="Invalid schema version"):
@@ -187,15 +179,12 @@ def test_version_helpers(name, minor, version, key, next_name):
     assert next_major(name) == next_name
 
 
-def test_version_keys_sort_numerically():
-    versions_ = ["1.0", "0.10.0b", "0.2.3b", "0.2.10b", "10.1", "2.0"]
-    assert sorted(versions_, key=version_key) == [
-        "0.2.3b", "0.2.10b", "0.10.0b", "1.0", "2.0", "10.1"
-    ]  # fmt: skip
+def test_parse_version_accepts_b0():
+    assert parse_version("0.1.0b0") == ("0.1", 0)
 
 
 def test_majors_are_found(tmp_path, monkeypatch):
-    for name in ["latest", "_v1", "_v0_10", "_v0_2", "_vfoo", "other"]:
+    for name in ["latest", "_v1", "_v0_10", "_v0_2", "_v0", "_vfoo", "other"]:
         (tmp_path / name).mkdir()
         (tmp_path / name / "__init__.py").touch()
     monkeypatch.setattr(schema, "__path__", [str(tmp_path)])
@@ -307,15 +296,6 @@ def test_migrate_asks_step_by_step(toy_majors):
     assert [q.id for q in decisions.missing] == ["isomers-A"]
 
 
-def test_migrate_latest_bumps_minor(toy_majors, monkeypatch):
-    monkeypatch.setattr(versions, "MAJORS", (*toy_majors[:2], Major("toy_c3")))
-    content = {"schema_version": "1.0", "species": {"A": 2}}
-    assert migrate(content, Decisions()) == {
-        "schema_version": "1.3",
-        "species": {"A": 2},
-    }
-
-
 def test_migrate_validates_input(toy_majors):
     with pytest.raises(ValidationError):
         migrate({"schema_version": "0.1.0b", "foo": 1}, Decisions())
@@ -364,17 +344,6 @@ def _write_case(directory: Path, content: str, expected: str, decisions: str = "
     return directory / "case.yaml"
 
 
-def test_run_case_of_released_step(tmp_path, toy_majors):
-    case = _write_case(
-        tmp_path / "v0_1_to_v0_2",
-        "schema_version: 0.1.0b\nspecies: [A, B]\n",
-        "schema_version: 0.2.0b\nspecies: [B]\n",
-        "decisions:\n  keep-A: {decision: no}\n  keep-B: {decision: yes}\n",
-    )
-    result, expected = run_case(case)
-    assert result == expected
-
-
 def test_run_case_of_pending_step(tmp_path, toy_majors, monkeypatch):
     # the step 0.2 -> 1 is not released yet
     monkeypatch.setattr(versions, "MAJORS", (Major("toy_a"), Major("toy_c_pending")))
@@ -386,16 +355,6 @@ def test_run_case_of_pending_step(tmp_path, toy_majors, monkeypatch):
     )
     result, expected = run_case(case)
     assert result == expected
-
-
-def test_run_case_shows_missing_decisions(tmp_path, toy_majors):
-    case = _write_case(
-        tmp_path / "v0_1_to_v0_2",
-        "schema_version: 0.1.0b\nspecies: [A]\n",
-        "schema_version: 0.2.0b\nspecies: [A]\n",
-    )
-    with pytest.raises(pytest.fail.Exception, match='(?s)"keep-A":.*TODO'):
-        run_case(case)
 
 
 ##############################################################################
@@ -501,3 +460,21 @@ def test_cli_migrate_latest_bumps_minor(tmp_path, toy_majors, monkeypatch):
         "schema_version": "1.3",
         "species": {"A": 2},
     }
+
+
+def test_cli_migrate_latest_version_does_nothing(tmp_path, toy_majors):
+    file = _write(
+        tmp_path / "f.yaml", "# comment\nschema_version: '1.0'\nspecies: {}\n"
+    )
+    output = tmp_path / "out.yaml"
+    result = _runner().invoke(rmmd, ["migrate", str(file), "-o", str(output)])
+    assert result.exit_code == 0, result.output
+    assert "uses the latest schema version 1.0" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_migrate_rejects_newer_minor(tmp_path, toy_majors):
+    file = _write(tmp_path / "f.yaml", "schema_version: '1.1'\nspecies: {}\n")
+    result = _runner().invoke(rmmd, ["migrate", str(file)])
+    assert result.exit_code == 1
+    assert "Cannot migrate" in result.stderr

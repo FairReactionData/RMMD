@@ -104,7 +104,7 @@ class Root(RmmdBaseModel, extra="forbid"):
     the same, which conformations are connected by an IRC path, ..."""
 
     ### metadata ###
-    schema_version: Annotated[str, Field(pattern=r"^0\.1\.\d+b0?$")] = "0.1.0b0"
+    schema_version: Annotated[str, Field(pattern=r"^0\.1\.\d+b0?$")] = "0.1.0b"
     """version of the schema used"""
     metadata: LocalCffFile | Metadata
     """dataset metadata

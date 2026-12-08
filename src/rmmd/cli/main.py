@@ -137,6 +137,12 @@ def migrate_command(model_file: Path, output: Path | None, decisions_file: Path 
     if note := newer_minor_note(version, source):
         # the file may contain data that this version of rmmd cannot represent
         raise click.ClickException(f"Cannot migrate {model_file}. {note}")
+    if versions.version_key(version) == versions.version_key(
+        versions.MAJORS[-1].version
+    ):
+        # do not rewrite the file, which would drop its comments
+        click.echo(f"{model_file} uses the latest schema version {version}.", err=True)
+        return
 
     if decisions_file is None:
         decisions_file = model_file.with_name(f"{model_file.stem}.decisions.yaml")

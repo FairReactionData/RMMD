@@ -23,7 +23,7 @@ _BETA = re.compile(r"^0\.(?P<major>[1-9]\d*)\.(?P<minor>\d+)b0?$")
 """beta versions: ``0.<major>.<minor>b`` (``0.<major>.<minor>b0`` is also accepted)"""
 _RELEASE = re.compile(r"^(?P<major>[1-9]\d*)\.(?P<minor>\d+)$")
 """release versions: ``<major>.<minor>``"""
-_FROZEN_PACKAGE = re.compile(r"^_v(?P<name>\d+(_\d+)?)$")
+_FROZEN_PACKAGE = re.compile(r"^_v(?P<name>0_[1-9]\d*|[1-9]\d*)$")
 """name of a frozen schema package, e.g., ``_v2`` or ``_v0_1``"""
 
 

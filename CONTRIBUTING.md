@@ -25,7 +25,6 @@ We use [towncrier](https://towncrier.readthedocs.io/) to collect changes to the 
 - a `package-*` fragment for changes anywhere else in `src/rmmd/` (Python API, command line interface, migration steps, frozen old schema majors, ...).
 
 A pull request that changes both needs both, e.g. `123.schema-minor.md` and `123.package-feature.md`.
-The *changelog* check on GitHub fails if a fragment is missing.
 Changes to tests, documentation or CI alone do not need a fragment.
 Fragments are named `<number>.<type>.md` and contain one or a few sentences for users, e.g.:
 ```
@@ -40,8 +39,8 @@ Several fragments of the same type for the same number get a counter, e.g. `42.p
 
 | Type                | Use when                                                                                                     | Examples |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ | -------- |
-| `schema-major`      | Some existing valid file becomes invalid, or its meaning changes. Needs a [migration step](#migration-steps). Also breaks the package (no extra `package-breaking` fragment needed) | Removing a field. Changing a unit, also if only the docstring changes. |
-| `schema-minor`      | Every existing file stays valid and means the same, but new files become valid                               | Adding an optional field. Adding an enum value. |
+| `schema-major`      | Some existing valid file becomes invalid, or its meaning changes. Needs a [migration step](#migration-steps). Also breaks the package (no extra `package-breaking` fragment needed) | Removing or renaming a field. Changing a type or a default. Making an optional field required. Tightening a constraint. Changing a unit or the meaning of a field, also if only the docstring changes. |
+| `schema-minor`      | Every existing file stays valid and means the same, but new files become valid                               | Adding an optional field, a type or an enum value. Loosening a constraint. Deprecating a field without removing it. |
 | `schema-equivalent` | Exactly the same files are valid and they mean the same                                                       | Fixing a typo in a docstring. Refactoring. |
 | `package-breaking`  | Code using the package or scripts calling the command line interface may break                               | Removing or renaming a function, module or class. Changing a CLI option. |
 | `package-feature`   | Something new that does not break existing code                                                              | Adding a function, a CLI command or a migration step. |
@@ -53,6 +52,12 @@ The check cannot detect this, so please add the `package-breaking` fragment your
 
 The fragment types decide the schema and package versions of the next release (see [Releases](#releases)).
 If you are unsure which type applies, ask in your pull request.
+
+The *changelog* check (`.github/workflows/changelog.yaml`) fails if
+- a file in `src/rmmd/schema/latest/` changed, but no `schema-*` fragment was added,
+- another file in `src/rmmd/` changed, but no `package-*` fragment was added,
+- a `schema-major` or `schema-minor` fragment was added, but no file in `src/rmmd/schema/latest/` changed, or
+- a fragment has an unknown type.
 
 ## Linting & Formatting
 
@@ -140,90 +145,61 @@ Here are some guiding principles for design:
 - Define units precisely for numerical values; avoid leaving unit choice up to users/data suppliers (e.g., do not add a unit field next to a value field).
 - We use `extra=forbid` to avoid typos and users defining their own fields which could lead to issues between minor versions.
 
-# Versioning
+## Versioning
 
-> [!NOTE]
-> **prerelease**: The section below describes the planned pattern after the first release.
-> During the beta phase (version < 1.0), schema versions follow the pattern
-> `0.<major>.<minor>b`,
-> and frozen majors live in `schema/_v0_<major>` subpackages.
-> We may remove the `schema/_v0_*` subpackages after releasing 1.0.
+There are two independent versions, which are only changed by [releases](#releases):
+- The **schema version** (`schema_version` in RMMD files) is `<major>.<minor>`, e.g., `1.3` (no patch). During the beta phase (before 1.0), it is `0.<major>.<minor>b`, e.g., `0.2.1b`. A new minor is backward compatible: a 1.4 reader handles 1.3 files, but a 1.3 reader may reject a 1.4 file because we use `extra="forbid"`. Files of older majors are migrated with `rmmd migrate`, one major at a time; migrating a file also sets its minor to the latest one.
+- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`).
 
-- The following pattern mainly aims to keep maintenance effort low.
-- There are two versions: the schema version (`schema_version`) and the Python package version.
-    - The schema version follows `<schema major>.<schema minor>` (no patch/revision).
-    - The package version follows [Python's packaging specification for version specifiers](https://packaging.python.org/en/latest/specifications/version-specifiers/#version-specifiers), e.g., `4.5.1`.
-- Changes between schema minor versions are backward compatible
-    - "backward compatible" here means that a 1.4 reader handles 1.3 files, but a 1.3 reader may reject a 1.4 file because we use `extra="forbid"`
+The Python package contains the latest minor of each schema major:
+- The current major lives in `src/rmmd/schema/latest/`. It is part of the Python API, so a new schema major is also a breaking change of the package.
+- Older majors are frozen copies in private subpackages `src/rmmd/schema/_v<major>/` (beta: `_v0_<major>`), created by the release pipeline (see [Releases](#releases)). They are only used to validate and migrate old files, have no tests of their own and are excluded from linting. They are not changed, except to keep them working with new versions of their dependencies (e.g. Pydantic). If that becomes too much effort, a frozen major can be dropped (users can migrate with an older version of rmmd) or replaced by a JSON Schema, without changing any migration step. To work with an old file in Python, migrate it with `rmmd.versioning.migrate` and validate the result with `rmmd.schema.latest.root.Root`.
+- Schema packages only import from themselves with relative imports (e.g., `from .keys import ...`), so that `latest/` can be copied. `tests/test_schema_imports.py` checks this.
+- The schema version of a package is the default of `schema_version` in its `root.py`. `MAJORS` in `src/rmmd/versioning/versions.py` finds the supported majors by looking for the schema packages.
 
-    | Bump      | When                                                             | Examples                                                                                                                                                                                                                                          |
-    | --------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | **schema major** | Some existing valid file becomes invalid, or its meaning changes | Removing or renaming a field. Changing units or semantics with no structural change. Changing a type. Making an optional field required. Tightening a constraint (narrower range, enum value removed). Changing a default. Restructuring nesting. |
-    | **schema minor** | Every old file still validates and means the same                | Adding an optional field. Adding a new type. Adding an enum value. Loosening a constraint. Deprecating a field without removing it.                                                                                                               |
-- The Python package contains only the latest schema minor for each schema major.
-    - The current major lives in `src/rmmd/schema/latest/`. It is part of the Python API, so a schema major release is also a breaking change of the package.
-    - Older majors are frozen in private subpackages `src/rmmd/schema/_v<major>/`, e.g., `src/rmmd/schema/_v1/`, by the release pipeline (see [Freezing a major](#freezing-a-major)). They are only used to validate and migrate old files, have no tests of their own and are not part of the Python API. To work with an old file in Python, migrate it with `rmmd.versioning.migrate` and validate the result with `rmmd.schema.latest.root.Root`.
-    - Schema packages only import from themselves with relative imports (e.g., `from .keys import ...`), so that `latest/` can be copied to a frozen package. `tests/test_schema_imports.py` checks this.
-    - The schema version is the default of `schema_version` in `root.py` of each schema package; the supported majors are found by looking for the schema packages (`MAJORS` in `src/rmmd/versioning/versions.py`).
-- Schema minor mismatch:
-    - If the package's schema minor is greater than or equal to a file's schema minor, the package reads the file. When migrating the file, the package bumps its schema minor to the package's schema minor.
-    - If the package's schema minor is smaller than a file's schema minor, reading may fail (e.g., because the file uses fields added in a later minor). Error messages then suggest upgrading the Python package, as this may already fix the issue.
-- Migration:
-    - Migration of files between schema majors is done by the user via the command line interface (`rmmd migrate`), one major at a time.
+### Branching
 
-## Branching
+- All pull requests target `main`, including breaking schema changes. Breaking changes are batched by releasing rarely: once a `schema-major` fragment is on `main`, the next release is a new schema major.
+- Between the first breaking pull request and the release, `main` is in a *pending* state: `src/rmmd/schema/latest/` has the new structure, but still the version of the old major (also in `examples/`). The release pull request sets the new version. If a fix is urgent in this state, release the new major early.
 
-- All pull requests target `main`, including breaking schema changes.
-- Breaking changes are batched by releasing rarely, not by a separate branch: once a `schema-major` fragment is on `main`, the next release is a new schema major.
-- Between the first breaking pull request and the release, `main` is in a *pending* state: `src/rmmd/schema/latest/` has the new structure, but still the version of the old major (also in `examples/`). The release pull request sets the new version.
-- If an urgent fix is needed while breaking changes wait on `main`, a maintainer creates a branch from the tag of the last release, applies the fix there and releases it manually. This should be rare.
-
-## Migration steps
+### Migration steps
 
 Every breaking schema change needs to be migrated:
 
-1. The first breaking pull request after a release adds the migration step for the next major, e.g., `src/rmmd/versioning/v1_to_v2.py` (beta: `v0_1_to_v0_2.py`). Later breaking pull requests extend it. The docstring of `src/rmmd/versioning/migration.py` contains a template.
-    - Steps convert the parsed YAML content (`dict -> dict`), not Pydantic models. The migration loop validates the input against the frozen old major and the output against the new major. This way, steps never break if a frozen major has to be dropped later (e.g., because it no longer works with a new Pydantic version).
-    - If a step cannot decide something automatically, it asks the user (see `Decisions` in `migration.py`).
-2. Add test cases to `tests/migration/v1_to_v2/` (see `tests/migration/README.md`): an input file of the old major (`<case>.yaml`), the expected output (`<case>.expected.yaml`, with `schema_version` of the first minor of the new major, e.g., `2.0`) and, if the step asks questions, the answers (`<case>.decisions.yaml`). Old examples make good inputs.
+1. The first breaking pull request after a release adds the migration step to the next major, e.g., `src/rmmd/versioning/v1_to_v2.py` (beta: `v0_1_to_v0_2.py`). Later breaking pull requests extend it. The docstring of `src/rmmd/versioning/migration.py` explains how steps work and contains a template.
+2. Add test cases to `tests/migration/v1_to_v2/` (see `tests/migration/README.md`). Inputs are files of the last release, e.g., `git show v<last release>:examples/minimal.yaml`.
 3. Update `examples/` to the new structure (keep their `schema_version`; the release pull request bumps it).
 
-The tests check that a migration step exists if `changes/` contains a `schema-major` fragment and that each step has test cases. As long as the old major is the latest one (pending state), the input of a test case cannot be validated against the old schema yet. This is done in the release pull request.
+The tests check that a migration step exists if `changes/` contains a `schema-major` fragment and that each step has test cases.
+In the pending state, the input of a test case cannot be validated against the old schema yet; this happens in the release pull request.
 
-## Releases
+### Releases
 
-- Pull requests never change the schema or package version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice before a release.
-  Instead, they declare their impact with fragments (see [Changelog](#changelog)), which is enforced by the *changelog* check (`.github/workflows/changelog.yaml`):
-    - If a file in `src/rmmd/schema/latest/` changed, at least one `schema-*` fragment is required.
-    - If another file in `src/rmmd/` changed, at least one `package-*` fragment is required.
-    - `schema-major` and `schema-minor` fragments are rejected if no file in `src/rmmd/schema/latest/` changed.
-    - Release pull requests (which change `CHANGELOG.md`) are not checked.
-- A maintainer starts a release with *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`). It runs `tools/release.py prepare` (you can run it locally, too), which
-    1. bumps the schema version according to the fragments in `changes/`: a new major (minor 0) if there is at least one `schema-major` fragment, else the next minor if there is at least one `schema-minor` fragment (independent of how many there are). `schema-equivalent` fragments do not bump the version.
-        For a new major, it also [freezes the old major](#freezing-a-major) and sets `schema_version` in `examples/`.
-    2. bumps the package version according to the highest-ranking fragment type in `changes/`. `package-internal` fragments do not bump the version.
+Pull requests never change the schema or package version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice. Instead, the [fragments](#changelog) of all pull requests since the last release decide the versions:
 
-        | Fragment types                                     | Package version bump               |
-        | -------------------------------------------------- | ---------------------------------- |
-        | `package-breaking`, `schema-major`                 | major (minor while the package is < 1.0) |
-        | `package-feature`, `schema-minor`                  | minor                              |
-        | `package-fix`                                      | patch                              |
+1. A maintainer clicks *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`, only on `main`). It runs `tools/release.py prepare`, which
+    1. bumps the schema version: a new major (minor 0) if `changes/` contains at least one `schema-major` fragment, else the next minor if it contains at least one `schema-minor` fragment.
+       For a new major, it freezes the old major, i.e., copies `src/rmmd/schema/latest/` of the last release (tag `v<package version>`) to `src/rmmd/schema/_v<old major>/`, and sets `schema_version` in `examples/`.
+    2. bumps the package version according to the highest-ranking fragment type:
 
-        A schema major breaks `rmmd.schema.latest`, a schema minor adds to it.
-        The package version and the schema version are independent, e.g. a `package-fix` release does not change the schema version.
-    3. runs `towncrier build --version <package version>`, which writes the fragments to `CHANGELOG.md` and deletes them.
+        | Fragment types                     | Package version bump                     |
+        | ---------------------------------- | ---------------------------------------- |
+        | `package-breaking`, `schema-major` | major (minor while the package is < 1.0) |
+        | `package-feature`, `schema-minor`  | minor                                    |
+        | `package-fix`                      | patch                                    |
 
-    Both versions can be overridden when starting the workflow, e.g., to leave the beta phase (schema `1.0`, package `1.0.0`).
+    3. runs `towncrier build`, which writes the fragments to `CHANGELOG.md` and deletes them.
+
+    Both versions can be overridden when starting the workflow, e.g., to leave the beta phase (schema `1.0`, package `1.0.0`). Leaving the beta is a new schema major, so it needs a migration step `v0_<major>_to_v1.py`, even if it only returns its input.
     The workflow runs the tests and opens a release pull request.
-- Merging the release pull request tags the merge commit with `v<package version>` (e.g. `v4.5.1`), creates a GitHub release, and, if the schema version changed, tags the merge commit with `schema-v<schema version>` (e.g. `schema-v1.3`). Tags are never moved.
-- Pull requests opened by the workflow do not trigger other workflows, so the usual checks do not show up in the release pull request (the release workflow runs the tests itself).
+2. A maintainer checks the release pull request (`CHANGELOG.md`, versions, the frozen copy for a new major) and merges it. Do not merge other pull requests while it is open: they would be released without a changelog entry (the workflow then refuses to publish and you have to start it again).
+3. Merging tags the merge commit with `v<package version>` and creates a GitHub release.
 
-### Freezing a major
+The workflow needs *Allow GitHub Actions to create and approve pull requests* in *Settings → Actions → General* of the repository.
 
-The release of a new major freezes the last minor of the old major, i.e., the one tagged with the latest `schema-v<version>` tag, as `src/rmmd/schema/_v<old major>/`. `tools/release.py prepare` does this with
+GitHub does not start workflows for events caused by the workflow token (`GITHUB_TOKEN`), to prevent workflows from triggering each other endlessly. So the usual checks (tests, linting, changelog) do not run on the release pull request; the release workflow runs the tests itself. If these checks are *required* in the branch protection rules, GitHub waits for them forever and the release pull request cannot be merged. Then either
+- close and reopen the release pull request (this event is caused by you, so the checks run),
+- push an empty commit to the release branch (`git commit --allow-empty`), or
+- let the workflow use a token of a [GitHub App](https://github.com/actions/create-github-app-token) or a personal access token stored as a repository secret (pass it as `token` to `peter-evans/create-pull-request`). Then the checks run automatically, but the token has to be maintained.
 
-```
-git archive schema-v<version>:src/rmmd/schema/latest | tar -x -C src/rmmd/schema/_v<old major>
-```
-
-Frozen majors are not changed afterwards, except to keep them working with new versions of their dependencies (e.g. Pydantic). They are excluded from linting and formatting. If keeping a frozen major working is too much effort, it can be dropped (users can migrate with an older version of rmmd) or replaced by a JSON Schema, without changing any migration step.
+The same applies to the tag and the release: they do not trigger other workflows, so future publishing steps (e.g. to PyPI) have to be added to the `publish` job of the release workflow.

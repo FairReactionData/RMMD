@@ -3,10 +3,9 @@
 Used by ``.github/workflows/release.yaml``; run from the repository root::
 
     python tools/release.py prepare [--package-version X] [--schema-version Y]
-    python tools/release.py versions
 
-Both commands print the package and the schema version as ``key=value`` lines (the
-format of ``$GITHUB_OUTPUT``). Everything else is written to stderr.
+It prints the new package and schema version as ``key=value`` lines (the format of
+``$GITHUB_OUTPUT``). Everything else is written to stderr.
 """
 
 import argparse
@@ -32,6 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 _LATEST = Path("src/rmmd/schema/latest")
 _ROOT_MODULE = _LATEST / "root.py"
+_FRAGMENT = re.compile(r"^[^.]+\.(?P<type>[a-z-]+)(\.\d+)?\.md$")
+"""name of a changelog fragment, e.g., ``42.package-fix.md`` or ``42.package-fix.1.md``"""
 _FRAGMENT_TYPES = {
     "schema-major",
     "schema-minor",
@@ -48,9 +49,7 @@ _SCHEMA_VERSION_LINE = re.compile(
 )
 """field ``schema_version`` in the root model; its pattern and default are updated"""
 _PACKAGE_VERSION_LINE = re.compile(r'^version = "(?P<version>[^"]*)"$', re.MULTILINE)
-_PACKAGE_VERSION = re.compile(
-    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<pre>[a-z]+\d*)?$"
-)
+_PACKAGE_VERSION = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 _EXAMPLE_VERSION_LINE = re.compile(r"^schema_version:.*$", re.MULTILINE)
 
 
@@ -66,9 +65,9 @@ class ReleaseError(Exception):
 def bump_package_version(version: str, types: set[str]) -> str:
     """Bump the package version according to the types of the fragments.
 
-    :param version: current package version, e.g., ``"0.1.0b"``
+    :param version: current package version, e.g., ``"0.1.0"``
     :param types: types of the changelog fragments
-    :return: new package version; the pre-release suffix (e.g. ``b``) is kept
+    :return: new package version
     """
     match = _PACKAGE_VERSION.match(version)
     if not match:
@@ -84,7 +83,7 @@ def bump_package_version(version: str, types: set[str]) -> str:
         minor, patch = minor + 1, 0
     elif "package-fix" in types:
         patch += 1
-    return f"{major}.{minor}.{patch}{match['pre'] or ''}"
+    return f"{major}.{minor}.{patch}"
 
 
 def next_schema_version(
@@ -133,9 +132,12 @@ def tag_exists(root: Path, tag: str) -> bool:
     return bool(_git(root, "tag", "--list", tag))
 
 
-def is_first_release(root: Path) -> bool:
-    """Check whether no release has been tagged yet."""
-    return not _git(root, "tag", "--list", "v*")
+def last_release(root: Path) -> str | None:
+    """Tag of the last release before ``HEAD``, or ``None`` before the first release."""
+    try:
+        return _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD")
+    except subprocess.CalledProcessError:
+        return None
 
 
 def fragment_types(root: Path) -> set[str]:
@@ -147,16 +149,23 @@ def fragment_types(root: Path) -> set[str]:
     for path in (root / "changes").glob("*.md"):
         if path.name == "README.md":
             continue
-        type_ = path.name.removesuffix(".md").rpartition(".")[2]
-        if type_ not in _FRAGMENT_TYPES:
+        match = _FRAGMENT.match(path.name)
+        if not match or match["type"] not in _FRAGMENT_TYPES:
             raise ReleaseError(f"Unknown type of changelog fragment {path.name}.")
-        types.add(type_)
+        types.add(match["type"])
     return types
 
 
-def read_schema_version(root: Path) -> str:
-    """Schema version of ``rmmd.schema.latest`` (default of ``schema_version``)."""
-    match = _SCHEMA_VERSION_LINE.search((root / _ROOT_MODULE).read_text("utf-8"))
+def read_schema_version(root: Path, tag: str | None = None) -> str:
+    """Schema version of ``rmmd.schema.latest`` (default of ``schema_version``).
+
+    :param tag: read the version of this tag instead of the working tree
+    """
+    if tag is None:
+        text = (root / _ROOT_MODULE).read_text("utf-8")
+    else:
+        text = _git(root, "show", f"{tag}:{_ROOT_MODULE.as_posix()}")
+    match = _SCHEMA_VERSION_LINE.search(text)
     if not match:
         raise ReleaseError(f"Field schema_version not found in {_ROOT_MODULE}.")
     return match["version"]
@@ -197,16 +206,17 @@ def write_example_versions(root: Path, version: str):
         path.write_text(text, "utf-8")
 
 
-def freeze(root: Path, version: str):
-    """Copy the schema of a released version to the frozen package of its major.
+def freeze(root: Path, tag: str):
+    """Copy the schema of a release to the frozen package of its major.
 
-    :param version: schema version, whose tag ``schema-v<version>`` is copied
-    :raises ReleaseError: if the tag is missing or the frozen package exists
+    :param tag: tag of the release, e.g., ``v0.3.1``
+    :raises ReleaseError: if the frozen package exists
     """
-    tag = f"schema-v{version}"
-    if not tag_exists(root, tag):
-        raise ReleaseError(f"Tag {tag} of the last schema release is missing.")
-    target = root / _LATEST.parent / package_name(parse_version(version)[0])
+    target = (
+        root
+        / _LATEST.parent
+        / package_name(parse_version(read_schema_version(root, tag))[0])
+    )
     if target.exists():
         raise ReleaseError(f"{target.relative_to(root)} exists already.")
 
@@ -224,7 +234,7 @@ def freeze(root: Path, version: str):
 def build_changelog(root: Path, version: str):
     """Write the fragments to ``CHANGELOG.md`` and delete them."""
     subprocess.run(
-        ["towncrier", "build", "--yes", "--version", version],
+        [sys.executable, "-m", "towncrier", "build", "--yes", "--version", version],
         cwd=root,
         check=True,
         stdout=sys.stderr,
@@ -252,7 +262,8 @@ def prepare(
         raise ReleaseError("No changelog fragments in changes/, nothing to release.")
     old_package, old_schema = read_package_version(root), read_schema_version(root)
 
-    if is_first_release(root):
+    last = last_release(root)
+    if last is None:  # first release
         new_package = package_version or old_package
         new_schema = schema_version or old_schema
     else:
@@ -265,13 +276,14 @@ def prepare(
         )
 
     old_name, new_name = parse_version(old_schema)[0], parse_version(new_schema)[0]
-    if new_name != old_name and not is_first_release(root):
-        step = step_module_name(old_name, new_name).rpartition(".")[2]
-        if not (root / "src/rmmd/versioning" / f"{step}.py").exists():
-            raise ReleaseError(
-                f"Migration step src/rmmd/versioning/{step}.py is missing."
-            )
-        freeze(root, old_schema)
+    if new_name != old_name:
+        if last is not None:
+            step = step_module_name(old_name, new_name).rpartition(".")[2]
+            if not (root / "src/rmmd/versioning" / f"{step}.py").exists():
+                raise ReleaseError(
+                    f"Migration step src/rmmd/versioning/{step}.py is missing."
+                )
+            freeze(root, last)
         write_example_versions(root, new_schema)
 
     write_schema_version(root, new_schema)
@@ -290,16 +302,12 @@ def main(argv: list[str] | None = None) -> int:
         "--package-version", help="override the package version"
     )
     prepare_parser.add_argument("--schema-version", help="override the schema version")
-    commands.add_parser("versions", help="print the current versions")
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "prepare":
-            package, schema = prepare(
-                ROOT, args.package_version or None, args.schema_version or None
-            )
-        else:
-            package, schema = read_package_version(ROOT), read_schema_version(ROOT)
+        package, schema = prepare(
+            ROOT, args.package_version or None, args.schema_version or None
+        )
     except ReleaseError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1

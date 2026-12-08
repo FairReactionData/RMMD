@@ -17,6 +17,8 @@ jobs:
           fetch-depth: 0 # the target branch is needed for the diff
 
       - name: Check changelog fragments
+        # release pull requests delete the fragments
+        if: ${{ !startsWith(github.head_ref, 'release/') }}
         env:
           TARGET: ${{ github.base_ref }}
         run: |
@@ -24,25 +26,27 @@ jobs:
           FRAGMENTS=$(git diff --name-only --diff-filter=A "origin/$TARGET...HEAD" -- changes/)
           echo "Added fragments: $FRAGMENTS"
 
-          if grep -q '^CHANGELOG.md$' <<< "$CHANGED"; then
-            echo "Release pull request (CHANGELOG.md changed), nothing to check"
-            exit 0
+          # <number>.<type>.md, optionally with a counter: <number>.<type>.<n>.md
+          TYPES='(schema-(major|minor|equivalent)|package-(breaking|feature|fix|internal))'
+          if UNKNOWN=$(grep -vE "^changes/[^.]+\.$TYPES(\.[0-9]+)?\.md$" <<< "$FRAGMENTS" | grep .); then
+            echo "::error::Unknown fragment name or type: $UNKNOWN (see \"Changelog\" in CONTRIBUTING.md)"
+            exit 1
           fi
 
           # the current schema major; frozen majors (src/rmmd/schema/_v*) are only
           # changed to keep them working, which is a package change
           if grep -q '^src/rmmd/schema/latest/' <<< "$CHANGED"; then
-            if ! grep -qE '\.schema-(major|minor|equivalent)\.md$' <<< "$FRAGMENTS"; then
+            if ! grep -qE '\.schema-(major|minor|equivalent)(\.[0-9]+)?\.md$' <<< "$FRAGMENTS"; then
               echo "::error::src/rmmd/schema/latest/ changed: add changes/<issue or PR number>.schema-{major,minor,equivalent}.md"
               exit 1
             fi
-          elif grep -qE '\.schema-(major|minor)\.md$' <<< "$FRAGMENTS"; then
+          elif grep -qE '\.schema-(major|minor)(\.[0-9]+)?\.md$' <<< "$FRAGMENTS"; then
             echo "::error::schema-major/schema-minor fragment, but src/rmmd/schema/latest/ did not change"
             exit 1
           fi
 
           if grep -v '^src/rmmd/schema/latest/' <<< "$CHANGED" | grep -q '^src/rmmd/'; then
-            if ! grep -qE '\.package-(breaking|feature|fix|internal)\.md$' <<< "$FRAGMENTS"; then
+            if ! grep -qE '\.package-(breaking|feature|fix|internal)(\.[0-9]+)?\.md$' <<< "$FRAGMENTS"; then
               echo "::error::src/rmmd/ changed: add changes/<issue or PR number>.package-{breaking,feature,fix,internal}.md"
               exit 1
             fi
