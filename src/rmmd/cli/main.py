@@ -8,6 +8,7 @@ import click
 import yaml
 from pydantic import ValidationError
 
+import rmmd as rmmd_package
 from rmmd.versioning import versions
 from rmmd.versioning.migration import (
     DecisionError,
@@ -33,7 +34,12 @@ EXIT_DECISIONS_REQUIRED = 3
 @click.group()
 def rmmd():
     """RMMD CLI main function."""
-    pass
+    if ".dev" in rmmd_package.__version__:
+        click.echo(
+            f"Warning: rmmd {rmmd_package.__version__} is a development version. Its "
+            "schema may contain changes that are not reflected in its schema version.",
+            err=True,
+        )
 
 
 ##############################################################################

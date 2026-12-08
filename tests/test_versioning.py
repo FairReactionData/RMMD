@@ -12,6 +12,7 @@ import yaml
 from click.testing import CliRunner
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+import rmmd as rmmd_package
 from rmmd import schema
 from rmmd.cli import rmmd
 from rmmd.versioning import versions
@@ -478,3 +479,13 @@ def test_cli_migrate_rejects_newer_minor(tmp_path, toy_majors):
     result = _runner().invoke(rmmd, ["migrate", str(file)])
     assert result.exit_code == 1
     assert "Cannot migrate" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "version, warns", [("0.2.0", False), ("0.2.1.dev3+g1a2b", True)]
+)
+def test_cli_warns_about_development_version(version, warns, monkeypatch):
+    monkeypatch.setattr(rmmd_package, "__version__", version)
+    result = _runner().invoke(rmmd, ["validate", str(_EXAMPLES_DIR / "minimal.yaml")])
+    assert result.exit_code == 0, result.output
+    assert ("is a development version" in result.stderr) == warns

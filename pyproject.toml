@@ -10,11 +10,16 @@ dependencies = [
 description = "Add a short description here"
 name = "rmmd"
 requires-python = ">= 3.11"
-version = "0.1.0"
+# from the git tag of the last release, e.g., 0.2.0 on the tag v0.2.0 and
+# 0.2.1.dev3+g1234abc three commits later (see "Releases" in CONTRIBUTING.md)
+dynamic = ["version"]
 
 [build-system]
 build-backend = "hatchling.build"
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
+
+[tool.hatch.version]
+source = "vcs"
 
 [project.scripts]
 rmmd = "rmmd.cli:rmmd"

@@ -6,6 +6,9 @@ Used by ``.github/workflows/release.yaml``; run from the repository root::
 
 It prints the new package and schema version as ``key=value`` lines (the format of
 ``$GITHUB_OUTPUT``). Everything else is written to stderr.
+
+The package version is not stored in the repository: hatch-vcs derives it from the tag
+``v<package version>`` of a release when the package is built.
 """
 
 import argparse
@@ -48,7 +51,6 @@ _SCHEMA_VERSION_LINE = re.compile(
     re.MULTILINE,
 )
 """field ``schema_version`` in the root model; its pattern and default are updated"""
-_PACKAGE_VERSION_LINE = re.compile(r'^version = "(?P<version>[^"]*)"$', re.MULTILINE)
 _PACKAGE_VERSION = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 _EXAMPLE_VERSION_LINE = re.compile(r"^schema_version:.*$", re.MULTILINE)
 
@@ -182,21 +184,6 @@ def write_schema_version(root: Path, version: str):
     path.write_text(text, "utf-8")
 
 
-def read_package_version(root: Path) -> str:
-    """Package version in ``pyproject.toml``."""
-    match = _PACKAGE_VERSION_LINE.search((root / "pyproject.toml").read_text("utf-8"))
-    if not match:
-        raise ReleaseError("Package version not found in pyproject.toml.")
-    return match["version"]
-
-
-def write_package_version(root: Path, version: str):
-    """Set the package version in ``pyproject.toml``."""
-    path = root / "pyproject.toml"
-    text = _PACKAGE_VERSION_LINE.sub(f'version = "{version}"', path.read_text("utf-8"))
-    path.write_text(text, "utf-8")
-
-
 def write_example_versions(root: Path, version: str):
     """Set ``schema_version`` in all examples."""
     for path in (root / "examples").glob("*.yaml"):
@@ -252,7 +239,8 @@ def prepare(
     """Bump the versions, freeze the old schema major for a new major and build the
     changelog.
 
-    :param package_version: package version chosen by the maintainer
+    :param package_version: package version chosen by the maintainer, required for
+                            the first release
     :param schema_version: schema version chosen by the maintainer
     :return: new package and schema version
     :raises ReleaseError: if the release cannot be prepared
@@ -260,13 +248,20 @@ def prepare(
     types = fragment_types(root)
     if not types:
         raise ReleaseError("No changelog fragments in changes/, nothing to release.")
-    old_package, old_schema = read_package_version(root), read_schema_version(root)
+    if package_version is not None and not _PACKAGE_VERSION.match(package_version):
+        raise ReleaseError(
+            f"Invalid package version {package_version!r}, expected e.g. '1.2.3'."
+        )
+    old_schema = read_schema_version(root)
 
     last = last_release(root)
-    if last is None:  # first release
-        new_package = package_version or old_package
+    if last is None:
+        if package_version is None:
+            raise ReleaseError("The first release needs an explicit package version.")
+        new_package = package_version
         new_schema = schema_version or old_schema
     else:
+        old_package = last.removeprefix("v")
         new_package = package_version or bump_package_version(old_package, types)
         new_schema = next_schema_version(old_schema, types, schema_version)
     if tag_exists(root, f"v{new_package}"):
@@ -287,7 +282,6 @@ def prepare(
         write_example_versions(root, new_schema)
 
     write_schema_version(root, new_schema)
-    write_package_version(root, new_package)
     build_changelog(root, new_package)
     return new_package, new_schema
 

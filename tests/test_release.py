@@ -74,10 +74,9 @@ def test_fragment_types(tmp_path):
         fragment_types(tmp_path)
 
 
-def test_versions_of_repository():
-    # the release pipeline has to find the versions in this repository
+def test_schema_version_of_repository():
+    # the release pipeline has to find the schema version in this repository
     assert release.read_schema_version(release.ROOT) == versions.MAJORS[-1].version
-    assert release.read_package_version(release.ROOT)
 
 
 ##############################################################################
@@ -105,7 +104,6 @@ def repo(tmp_path, monkeypatch):
     # pyproject.toml of the repository for the towncrier configuration
     pyproject = (release.ROOT / "pyproject.toml").read_text()
     _write(tmp_path, "pyproject.toml", pyproject)
-    release.write_package_version(tmp_path, "0.1.0")
     _write(tmp_path, "src/rmmd/schema/latest/root.py", _ROOT_MODULE)
     _write(tmp_path, "src/rmmd/schema/latest/keys.py", "# keys\n")
     _write(tmp_path, "examples/minimal.yaml", "# comment\nschema_version: '0.1.0b'\n")
@@ -132,7 +130,6 @@ def test_prepare_minor(repo):
     _write(repo, "changes/1.schema-minor.md", "Add field.\n")
     assert prepare(repo) == ("0.2.0", "0.1.1b")
     assert 'pattern=r"^0\\.1\\.\\d+b0?$")] = "0.1.1b"' in _root_module(repo)
-    assert 'version = "0.2.0"' in (repo / "pyproject.toml").read_text()
     assert not (repo / "src/rmmd/schema/_v0_1").exists()
 
 
@@ -176,8 +173,16 @@ def test_prepare_requires_relevant_fragments(repo):
 def test_prepare_first_release(repo):
     _git(repo, "tag", "--delete", "v0.1.0")
     _write(repo, "changes/1.schema-major.md", "Remove field.\n")
-    assert prepare(repo) == ("0.1.0", "0.1.0b")
+    with pytest.raises(ReleaseError, match="needs an explicit package version"):
+        prepare(repo)
+    assert prepare(repo, "0.1.0") == ("0.1.0", "0.1.0b")
     assert _root_module(repo) == _ROOT_MODULE
+
+
+def test_prepare_checks_package_version(repo):
+    _write(repo, "changes/1.package-fix.md", "Fix.\n")
+    with pytest.raises(ReleaseError, match="Invalid package version"):
+        prepare(repo, "v1.0")
 
 
 def test_prepare_builds_changelog(repo, monkeypatch, capfd):

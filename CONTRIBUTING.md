@@ -149,7 +149,7 @@ Here are some guiding principles for design:
 
 There are two independent versions, which are only changed by [releases](#releases):
 - The **schema version** (`schema_version` in RMMD files) is `<major>.<minor>`, e.g., `1.3` (no patch). During the beta phase (before 1.0), it is `0.<major>.<minor>b`, e.g., `0.2.1b`. A new minor is backward compatible: a 1.4 reader handles 1.3 files, but a 1.3 reader may reject a 1.4 file because we use `extra="forbid"`. Files of older majors are migrated with `rmmd migrate`, one major at a time; migrating a file also sets its minor to the latest one.
-- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`).
+- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`). It is not stored in the repository, but derived from git tags when the package is built ([hatch-vcs](https://github.com/ofek/hatch-vcs)): a build of the release tag `v4.5.1` is `4.5.1`, a build of a later commit is a development version such as `4.5.2.dev3+g1a2b3c4`. An editable install keeps the version it was installed with until it is reinstalled.
 
 The Python package contains the latest minor of each schema major:
 - The current major lives in `src/rmmd/schema/latest/`. It is part of the Python API, so a new schema major is also a breaking change of the package.
@@ -180,7 +180,7 @@ Pull requests never change the schema or package version. Otherwise, parallel pu
 1. A maintainer clicks *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`, only on `main`). It runs `tools/release.py prepare`, which
     1. bumps the schema version: a new major (minor 0) if `changes/` contains at least one `schema-major` fragment, else the next minor if it contains at least one `schema-minor` fragment.
        For a new major, it freezes the old major, i.e., copies `src/rmmd/schema/latest/` of the last release (tag `v<package version>`) to `src/rmmd/schema/_v<old major>/`, and sets `schema_version` in `examples/`.
-    2. bumps the package version according to the highest-ranking fragment type:
+    2. computes the package version from the tag of the last release and the highest-ranking fragment type:
 
         | Fragment types                     | Package version bump                     |
         | ---------------------------------- | ---------------------------------------- |
@@ -190,10 +190,10 @@ Pull requests never change the schema or package version. Otherwise, parallel pu
 
     3. runs `towncrier build`, which writes the fragments to `CHANGELOG.md` and deletes them.
 
-    Both versions can be overridden when starting the workflow, e.g., to leave the beta phase (schema `1.0`, package `1.0.0`). Leaving the beta is a new schema major, so it needs a migration step `v0_<major>_to_v1.py`, even if it only returns its input.
-    The workflow runs the tests and opens a release pull request.
-2. A maintainer checks the release pull request (`CHANGELOG.md`, versions, the frozen copy for a new major) and merges it. Do not merge other pull requests while it is open: they would be released without a changelog entry (the workflow then refuses to publish and you have to start it again).
-3. Merging tags the merge commit with `v<package version>` and creates a GitHub release.
+    Both versions can be overridden when starting the workflow, e.g., to leave the beta phase (schema `1.0`, package `1.0.0`). The first release needs an explicit package version. Leaving the beta is a new schema major, so it needs a migration step `v0_<major>_to_v1.py`, even if it only returns its input.
+    The workflow runs the tests and opens a release pull request from the branch `release/v<package version>`.
+2. A maintainer checks the release pull request (`CHANGELOG.md`, versions, the frozen copy for a new major) and merges it. Do not rename its branch, and do not merge other pull requests while it is open: they would be released without a changelog entry (the workflow then refuses to publish, and you have to start it again with a newer package version).
+3. Merging tags the merge commit with `v<package version>` (taken from the branch name) and creates a GitHub release.
 
 The workflow needs *Allow GitHub Actions to create and approve pull requests* in *Settings → Actions → General* of the repository.
 

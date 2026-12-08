@@ -2,10 +2,12 @@ name: release
 
 # Releases (see "Releases" in CONTRIBUTING.md):
 # 1. A maintainer runs this workflow manually ("Run workflow" in the Actions tab). It
-#    bumps the versions, freezes the old schema major for a new major, builds the
-#    changelog and opens a release pull request.
-# 2. Once the release pull request is merged (it changes CHANGELOG.md), the merge
-#    commit is tagged with v<package version> and a GitHub release is created.
+#    computes the versions, bumps the schema version, freezes the old schema major for
+#    a new major, builds the changelog and opens a release pull request from the
+#    branch release/v<package version>.
+# 2. Once the release pull request is merged, the merge commit is tagged with
+#    v<package version> (taken from the branch name) and a GitHub release is created.
+#    The package version is derived from this tag when the package is built.
 #    Tags and releases created with GITHUB_TOKEN do not trigger other workflows, so
 #    later publishing steps (e.g. PyPI) belong into the publish job.
 
@@ -13,16 +15,16 @@ on:
   workflow_dispatch:
     inputs:
       package_version:
-        description: "Package version (optional, default: computed from changes/)"
+        description: "Package version (default: computed from changes/; required for the first release)"
         required: false
         default: ""
       schema_version:
         description: "Schema version (optional, default: computed from changes/), e.g., to leave the beta"
         required: false
         default: ""
-  push:
+  pull_request:
+    types: [closed]
     branches: [main]
-    paths: [CHANGELOG.md]
 
 permissions:
   contents: write
@@ -73,25 +75,31 @@ jobs:
             Merging this pull request tags the merge commit and creates the GitHub release.
 
   publish:
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.merged &&
+      startsWith(github.head_ref, 'release/v') &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    env:
+      BRANCH: ${{ github.head_ref }}
+      COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
     steps:
       - name: Checkout the code
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0 # to check existing tags
 
       - name: Read versions
         id: versions
         run: |
+          echo "package_version=${BRANCH#release/v}" >> "$GITHUB_OUTPUT"
           # read without installing rmmd
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import re
           from pathlib import Path
 
-          pyproject = Path("pyproject.toml").read_text()
           root = Path("src/rmmd/schema/latest/root.py").read_text()
-          print("package_version=" + re.search(r'^version = "([^"]*)"$', pyproject, re.M)[1])
           print("schema_version=" + re.search(r'schema_version: .* = "([^"]*)"$', root, re.M)[1])
           EOF
 
@@ -108,9 +116,9 @@ jobs:
           # a pull request merged while the release pull request was open would be
           # released without being in the changelog
           if FRAGMENTS=$(find changes -name '*.md' ! -name README.md | grep .); then
-            echo "::error::Fragments not in the changelog of $PACKAGE_VERSION: $FRAGMENTS. Start the release workflow again to release them (version $PACKAGE_VERSION is skipped)."
+            echo "::error::Fragments not in the changelog of $PACKAGE_VERSION: $FRAGMENTS. Start the release workflow again with a package version newer than $PACKAGE_VERSION (it is in CHANGELOG.md already)."
             exit 1
           fi
-          gh release create "v$PACKAGE_VERSION" --target "$GITHUB_SHA" \
+          gh release create "v$PACKAGE_VERSION" --target "$COMMIT" \
             --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" \
             --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/v$PACKAGE_VERSION/CHANGELOG.md)."
