@@ -2,16 +2,16 @@ name: release
 
 # Releases (see "Releases" in CONTRIBUTING.md):
 # 1. A maintainer runs this workflow manually ("Run workflow" in the Actions tab) and
-#    enters the new versions. tools/release.py sets the schema version and, for a new
-#    schema major, freezes the old major.
-#    - If this changes files, the workflow opens a release pull request from the branch
-#      release/v<package version>. Once it is merged, the merge commit is released.
-#    - Otherwise (package-only release), the current commit is released right away.
-# 2. Releasing tags the commit with v<package version> and creates a GitHub release
-#    with notes generated from the titles of the merged pull requests. The package
-#    version is derived from this tag when the package is built.
+#    enters the new versions. tools/release.py sets the schema version, freezes the old
+#    major for a new schema major and adds a section to CHANGELOG.md with notes
+#    generated from the titles of the pull requests merged since the last release.
+#    The workflow opens a release pull request from the branch release/v<version>.
+# 2. The maintainer rewrites the new section of CHANGELOG.md for users in the release
+#    pull request and merges it. Then the merge commit is tagged with v<version>, and
+#    a GitHub release is created with this section as notes. The package version is
+#    derived from the tag when the package is built.
 #    Tags and releases created with GITHUB_TOKEN do not trigger other workflows, so
-#    later publishing steps (e.g. PyPI) belong into the "Release" steps below.
+#    later publishing steps (e.g. PyPI) belong into the publish job.
 
 on:
   workflow_dispatch:
@@ -36,6 +36,10 @@ jobs:
     # a release from another branch would not be on main
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      SCHEMA_VERSION: ${{ inputs.schema_version }}
     steps:
       - name: Checkout the code
         uses: actions/checkout@v4
@@ -47,44 +51,36 @@ jobs:
 
       - name: Prepare the release
         id: prepare
-        env:
-          PACKAGE_VERSION: ${{ inputs.package_version }}
-          SCHEMA_VERSION: ${{ inputs.schema_version }}
         run: |
+          # pull requests merged since the last release
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="v$PACKAGE_VERSION" -f target_commitish="$GITHUB_SHA" \
+            --jq .body > "$RUNNER_TEMP/notes.md"
           pixi run python tools/release.py "$PACKAGE_VERSION" \
-            --schema-version "$SCHEMA_VERSION" >> "$GITHUB_OUTPUT"
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+            --schema-version "$SCHEMA_VERSION" --notes "$RUNNER_TEMP/notes.md" \
+            >> "$GITHUB_OUTPUT"
 
-      # pull requests opened with GITHUB_TOKEN do not trigger the other workflows (see
-      # "Releases" in CONTRIBUTING.md)
+      # pull requests opened with GITHUB_TOKEN do not trigger the other workflows, so
+      # the tests do not run on the release pull request automatically
       - name: Test
         run: pixi run pytest -v
 
       - name: Open the release pull request
-        if: steps.prepare.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           branch: release/v${{ steps.prepare.outputs.package_version }}
           commit-message: Release ${{ steps.prepare.outputs.package_version }}
           title: Release ${{ steps.prepare.outputs.package_version }} (schema ${{ steps.prepare.outputs.schema_version }})
+          # instructions for the maintainer
           body: |
-            Package version: ${{ steps.prepare.outputs.package_version }}
-            Schema version: ${{ steps.prepare.outputs.schema_version }}
+            Release of rmmd ${{ steps.prepare.outputs.package_version }} (schema ${{ steps.prepare.outputs.schema_version }}), prepared by the release workflow.
 
-            Check the versions and, for a new schema major, the frozen copy of the old major in `src/rmmd/schema/`.
-            Merging this pull request tags the merge commit and creates the GitHub release.
+            Before merging:
+            - [ ] Rewrite the new section of `CHANGELOG.md` for users: remove technical details, group related changes and explain what users have to do after breaking changes. Keep its heading `## ${{ steps.prepare.outputs.package_version }} ...` and only use `###` headings inside it. This section becomes the notes of the GitHub release.
+            - [ ] Check the versions. For a new schema major, also check the frozen copy of the old major in `src/rmmd/schema/` and `schema_version` in `examples/`.
+            - [ ] Pull requests opened by a workflow do not start the usual checks. If they are required, close and reopen this pull request to start them.
 
-      - name: Release
-        if: steps.prepare.outputs.changed != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE_VERSION: ${{ steps.prepare.outputs.package_version }}
-          SCHEMA_VERSION: ${{ steps.prepare.outputs.schema_version }}
-        run: |
-          gh release create "v$PACKAGE_VERSION" --target "$GITHUB_SHA" \
-            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" --generate-notes
+            Merging tags the merge commit with `v${{ steps.prepare.outputs.package_version }}` and creates the GitHub release, so do not rename the branch. Pull requests merged before this one are released, too, but are missing in `CHANGELOG.md`.
 
   publish:
     if: >-
@@ -107,5 +103,14 @@ jobs:
           PACKAGE_VERSION="${BRANCH#release/v}"
           # read without installing rmmd
           SCHEMA_VERSION=$(sed -nE 's/.*schema_version: .* = "([^"]*)"$/\1/p' src/rmmd/schema/latest/root.py)
+          # section of the release in CHANGELOG.md (see tools/release.py)
+          awk -v heading="## $PACKAGE_VERSION " \
+            'index($0, heading) == 1 {found = 1; next} found && /^## / {exit} found' \
+            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::No section for $PACKAGE_VERSION in CHANGELOG.md"
+            exit 1
+          fi
           gh release create "v$PACKAGE_VERSION" --target "$COMMIT" \
-            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" --generate-notes
+            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" \
+            --notes-file "$RUNNER_TEMP/notes.md"

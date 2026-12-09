@@ -19,9 +19,9 @@ Please let us know, if you are interested in working on an issue so that we can 
 
 ## Pull Requests
 
-- Give your pull request a title that describes the change for users, e.g., "Add optional field `foo` to species". The release notes are generated from the titles of the merged pull requests.
-- Start the title with "Breaking:" if existing RMMD files become invalid or change their meaning, or if code using the package or scripts calling `rmmd` may break (see [Versioning](#versioning)). Breaking schema changes also need a [migration step](#migration-steps).
-- Do not change the schema or package version; this is done by [releases](#releases).
+- Give your pull request a title that describes the change, e.g., "Add optional field `foo` to species".
+- If your PR includes breaking schema changes, it needs a [migration step](#migration-steps) and respective tests.
+- Do not change the schema or package version or `CHANGELOG.md`; this is done by [releases](#releases).
 
 ## Linting & Formatting
 
@@ -118,18 +118,13 @@ There are two independent versions, which are only changed by [releases](#releas
     - Otherwise (e.g., refactoring or fixing a typo in a docstring), the schema version stays the same.
 
     Files of older majors are migrated with `rmmd migrate`, one major at a time; migrating a file also sets its minor to the latest one.
-- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`): a new major (before 1.0: minor) if code using the package or scripts calling `rmmd` may break, which includes every new schema major and renaming a schema class; a new minor for new features and new schema minors; a new patch for bug fixes. It is not stored in the repository, but derived from git tags when the package is built ([hatch-vcs](https://github.com/ofek/hatch-vcs)): a build of the release tag `v4.5.1` is `4.5.1`, a build of a later commit is a development version such as `4.5.2.dev3+g1a2b3c4`. An editable install keeps the version it was installed with until it is reinstalled.
+- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`):  It is not stored in the repository, but derived from git tags when the package is built ([hatch-vcs](https://github.com/ofek/hatch-vcs)): a build of the release tag `v4.5.1` is `4.5.1`, a build of a later commit is a development version such as `4.5.2.dev3+g1a2b3c4`. An editable install keeps the version it was installed with until it is reinstalled.
 
 The Python package contains the latest minor of each schema major:
 - The current major lives in `src/rmmd/schema/latest/`. It is part of the Python API, so a new schema major is also a breaking change of the package.
-- Older majors are frozen copies in private subpackages `src/rmmd/schema/_v<major>/` (beta: `_v0_<major>`), created by the release pipeline (see [Releases](#releases)). They are only used to validate and migrate old files, have no tests of their own and are excluded from linting. They are not changed, except to keep them working with new versions of their dependencies (e.g. Pydantic). If that becomes too much effort, a frozen major can be dropped (users can migrate with an older version of rmmd) or replaced by a JSON Schema, without changing any migration step. To work with an old file in Python, migrate it with `rmmd.versioning.migrate` and validate the result with `rmmd.schema.latest.root.Root`.
+- Older majors are frozen copies in private subpackages `src/rmmd/schema/_v<major>/` (beta: `_v0_<major>`). They are only used to validate and migrate old files, have no tests of their own and are excluded from linting.
 - Schema packages only import from themselves with relative imports (e.g., `from .keys import ...`), so that `latest/` can be copied. `tests/test_schema_imports.py` checks this.
-- The schema version of a package is the default of `schema_version` in its `root.py`. `MAJORS` in `src/rmmd/versioning/versions.py` finds the supported majors by looking for the schema packages.
-
-### Branching
-
-- All pull requests target `main`, including breaking schema changes. Breaking changes are batched by releasing rarely: once a migration step to the next major is on `main`, the next release is a new schema major.
-- Between the first breaking pull request and the release, `main` is in a *pending* state: `src/rmmd/schema/latest/` has the new structure, but still the version of the old major (also in `examples/`). The release pull request sets the new version. If a fix is urgent in this state, release the new major early.
+- The schema version of a package is the default of `schema_version` in its `root.py`.
 
 ### Migration steps
 
@@ -139,24 +134,11 @@ Every breaking schema change needs to be migrated:
 2. Add test cases to `tests/migration/v1_to_v2/` (see `tests/migration/README.md`). Inputs are files of the last release, e.g., `git show v<last release>:examples/minimal.yaml`.
 3. Update `examples/` to the new structure (keep their `schema_version`; the release pull request bumps it).
 
-The tests check that each step has test cases.
-In the pending state, the input of a test case cannot be validated against the old schema yet; this happens in the release pull request.
-
 ### Releases
 
 Pull requests never change the schema or package version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice. Instead, a maintainer chooses the versions when releasing:
 
-1. Check what changed since the last release (pull requests starting with "Breaking:", a migration step in `src/rmmd/versioning/`) and choose the new versions according to [Versioning](#versioning).
-2. Click *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`, only on `main`) and enter the package version and, if it changes, the schema version. The workflow runs `tools/release.py` (you can run it locally, too), which checks the versions and sets the schema version. For a new major, it freezes the old major, i.e., copies `src/rmmd/schema/latest/` of the last release (tag `v<package version>`) to `src/rmmd/schema/_v<old major>/`, and sets `schema_version` in `examples/`.
-   It refuses a schema version of the current major if a migration step from the current major exists, and a new major without a migration step. Leaving the beta (e.g., schema `1.0`, package `1.0.0`) is a new schema major, so it needs a migration step `v0_<major>_to_v1.py`, even if it only returns its input.
-3. The workflow runs the tests. If the schema version did not change, it releases the current commit right away. Otherwise, it opens a release pull request from the branch `release/v<package version>`. Check it (versions, the frozen copy for a new major) and merge it without renaming its branch.
-4. Releasing tags the commit with `v<package version>` and creates a GitHub release whose notes list the pull requests merged since the last release. The package version is derived from this tag when the package is built.
-
-The workflow needs *Allow GitHub Actions to create and approve pull requests* in *Settings → Actions → General* of the repository.
-
-GitHub does not start workflows for events caused by the workflow token (`GITHUB_TOKEN`), to prevent workflows from triggering each other endlessly. So the usual checks (tests, linting) do not run on the release pull request; the release workflow runs the tests itself. If these checks are *required* in the branch protection rules, GitHub waits for them forever and the release pull request cannot be merged. Then either
-- close and reopen the release pull request (this event is caused by you, so the checks run),
-- push an empty commit to the release branch (`git commit --allow-empty`), or
-- let the workflow use a token of a [GitHub App](https://github.com/actions/create-github-app-token) or a personal access token stored as a repository secret (pass it as `token` to `peter-evans/create-pull-request`). Then the checks run automatically, but the token has to be maintained.
-
-The same applies to the tag and the release: they do not trigger other workflows, so future publishing steps (e.g. to PyPI) have to be added to the `Release` steps of the release workflow.
+1. Check what changed since the last release and choose the new versions according to [Versioning](#versioning).
+2. Click *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`, only on `main`) and enter the package version and, if it changes, the schema version.
+3. The workflow runs the tests and opens a release pull request from the branch `release/v<package version>` with a a `CHANGELOG.md` draft and updated `schema_version` in `root.py`
+4. Merging tags the merge commit with `v<package version>` and creates a GitHub release with the section of `CHANGELOG.md` as notes. The package version is derived from this tag when the package is built.

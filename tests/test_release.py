@@ -1,5 +1,6 @@
 """Tests for the release script ``tools/release.py``."""
 
+import datetime
 import subprocess
 from pathlib import Path
 
@@ -60,10 +61,28 @@ def _root_module(root: Path, package: str = "latest") -> str:
 
 def test_prepare_package_only(repo, monkeypatch, capfd):
     monkeypatch.setattr(release, "ROOT", repo)
-    assert release.main(["0.1.1"]) == 0
+    _write(repo, "notes.md", "## What's Changed\n* Fix the thing by @someone\n")
+    assert release.main(["0.1.1", "--notes", str(repo / "notes.md")]) == 0
     # stdout is written to $GITHUB_OUTPUT by the release workflow
     assert capfd.readouterr().out == "package_version=0.1.1\nschema_version=0.1.0b\n"
     assert _root_module(repo) == _ROOT_MODULE
+    today = datetime.date.today().isoformat()
+    assert (repo / "CHANGELOG.md").read_text() == (
+        f"# Changelog\n\n## 0.1.1 (schema 0.1.0b) - {today}\n\n"
+        "### What's Changed\n* Fix the thing by @someone\n"
+    )
+
+
+def test_changelog_entry_above_previous_release(tmp_path):
+    _write(
+        tmp_path,
+        "CHANGELOG.md",
+        "# Changelog\n\nIntro.\n\n## 0.1.0 (schema 0.1.0b)\n\nOld.\n",
+    )
+    release.add_changelog_entry(tmp_path, "0.2.0", "0.2.0b", "New.")
+    text = (tmp_path / "CHANGELOG.md").read_text()
+    assert text.startswith("# Changelog\n\nIntro.\n\n## 0.2.0 (schema 0.2.0b) - ")
+    assert text.endswith("\n\nNew.\n\n## 0.1.0 (schema 0.1.0b)\n\nOld.\n")
 
 
 def test_prepare_minor(repo):
