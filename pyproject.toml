@@ -35,7 +35,7 @@ rmmd = { path = ".", editable = true }
 lint = "pre-commit run --all-files"
 
 [dependency-groups]
-dev = ["ipykernel", "ruff>=0.12.1,<0.13", "pre-commit>=4.2.0,<5", "towncrier>=24.8,<27"]
+dev = ["ipykernel", "ruff>=0.12.1,<0.13", "pre-commit>=4.2.0,<5"]
 
 [tool.pixi.environments]
 dev = ["dev"]
@@ -44,47 +44,3 @@ dev = ["dev"]
 # frozen schema majors are copies of released code (see "Versioning" in CONTRIBUTING.md)
 extend-exclude = ["src/rmmd/schema/_v*"]
 force-exclude = true  # also exclude them if pre-commit passes them explicitly
-
-[tool.towncrier]
-# changelog fragments, see "Changelog" in CONTRIBUTING.md
-directory = "changes"
-filename = "CHANGELOG.md"
-name = "rmmd"
-# issue or pull request number (GitHub redirects issues/<n> to pull/<n> for pull requests)
-issue_format = "[#{issue}](https://github.com/FairReactionData/RMMD/issues/{issue})"
-# the type of schema changes decides the bump of the schema version
-[[tool.towncrier.type]]
-directory = "schema-major"
-name = "Breaking schema changes"
-showcontent = true
-
-[[tool.towncrier.type]]
-directory = "schema-minor"
-name = "Schema additions"
-showcontent = true
-
-[[tool.towncrier.type]]
-directory = "schema-equivalent"
-name = "Schema changes without change in meaning"
-showcontent = false
-
-# the type of package changes decides the version bump of the package
-[[tool.towncrier.type]]
-directory = "package-breaking"
-name = "Breaking package changes"
-showcontent = true
-
-[[tool.towncrier.type]]
-directory = "package-feature"
-name = "Package features"
-showcontent = true
-
-[[tool.towncrier.type]]
-directory = "package-fix"
-name = "Package bug fixes"
-showcontent = true
-
-[[tool.towncrier.type]]
-directory = "package-internal"
-name = "Package changes without visible effect"
-showcontent = false
