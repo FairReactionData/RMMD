@@ -81,16 +81,6 @@ def format_version(name: str, minor: int) -> str:
     return f"{name}.{minor}b" if name.startswith("0.") else f"{name}.{minor}"
 
 
-def next_major(name: str) -> str:
-    """Name of the major following a major, e.g., ``"0.1"`` -> ``"0.2"``, ``"1"`` ->
-    ``"2"``
-
-    Leaving the beta phase (e.g., ``"0.3"`` -> ``"1"``) has to be done explicitly.
-    """
-    beta, major = major_key(name)
-    return f"0.{major + 1}" if beta == 0 else str(beta + 1)
-
-
 def version_pattern(name: str) -> str:
     """Regular expression for all versions of a major, as used for
     ``schema_version`` in the root model of the major."""

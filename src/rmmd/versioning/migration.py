@@ -207,13 +207,7 @@ def format_decisions(questions: Sequence[Question], header: str) -> str:
 ##############################################################################
 
 
-def step_module(old: Major, new: Major) -> str:
-    """Name of the module that migrates ``old`` to ``new``, e.g.,
-    ``rmmd.versioning.v0_1_to_v0_2``."""
-    return step_module_name(old.name, new.name)
-
-
-def step_module_name(old: str, new: str) -> str:
+def step_module(old: str, new: str) -> str:
     """Name of the module that migrates the major named ``old`` to the major named
     ``new``, e.g., ``("0.1", "0.2")`` -> ``rmmd.versioning.v0_1_to_v0_2``."""
     return f"{__package__}.v{old.replace('.', '_')}_to_v{new.replace('.', '_')}"
@@ -234,7 +228,7 @@ def run_step(
     """
     old.root.model_validate(content)
 
-    module = step_module(old, new)
+    module = step_module(old.name, new.name)
     try:
         step = importlib.import_module(module).migrate
     except ModuleNotFoundError as err:

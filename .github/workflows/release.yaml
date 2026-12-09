@@ -27,15 +27,14 @@ on:
     types: [closed]
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
-
 jobs:
   prepare:
     # a release from another branch would not be on main
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release branch, generate the notes
+      pull-requests: write # open the release pull request
     env:
       GH_TOKEN: ${{ github.token }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -52,10 +51,12 @@ jobs:
       - name: Prepare the release
         id: prepare
         run: |
-          # pull requests merged since the last release
+          # pull requests merged since the last release (the same tag as in
+          # tools/release.py; GitHub would use the last GitHub release otherwise)
+          LAST=$(git tag --list 'v[0-9]*' --merged HEAD --sort=-version:refname | head -n 1)
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
             -f tag_name="v$PACKAGE_VERSION" -f target_commitish="$GITHUB_SHA" \
-            --jq .body > "$RUNNER_TEMP/notes.md"
+            ${LAST:+-f previous_tag_name="$LAST"} --jq .body > "$RUNNER_TEMP/notes.md"
           pixi run python tools/release.py "$PACKAGE_VERSION" \
             --schema-version "$SCHEMA_VERSION" --notes "$RUNNER_TEMP/notes.md" \
             >> "$GITHUB_OUTPUT"
@@ -76,11 +77,12 @@ jobs:
             Release of rmmd ${{ steps.prepare.outputs.package_version }} (schema ${{ steps.prepare.outputs.schema_version }}), prepared by the release workflow.
 
             Before merging:
-            - [ ] Rewrite the new section of `CHANGELOG.md` for users: remove technical details, group related changes and explain what users have to do after breaking changes. Keep its heading `## ${{ steps.prepare.outputs.package_version }} ...` and only use `###` headings inside it. This section becomes the notes of the GitHub release.
+            - [ ] Rewrite the new section of `CHANGELOG.md` for users: remove technical details, group related changes and explain what users have to do after breaking changes. Only use `###` headings inside it. This section becomes the notes of the GitHub release, its heading (without the date) the title.
             - [ ] Check the versions. For a new schema major, also check the frozen copy of the old major in `src/rmmd/schema/` and `schema_version` in `examples/`.
             - [ ] Pull requests opened by a workflow do not start the usual checks. If they are required, close and reopen this pull request to start them.
 
             Merging tags the merge commit with `v${{ steps.prepare.outputs.package_version }}` and creates the GitHub release, so do not rename the branch. Pull requests merged before this one are released, too, but are missing in `CHANGELOG.md`.
+            If creating the release fails after merging, create it from the merged `main` with `gh release create v${{ steps.prepare.outputs.package_version }} --target <merge commit> --title "rmmd ${{ steps.prepare.outputs.package_version }} (schema ${{ steps.prepare.outputs.schema_version }})" --notes-file <file with the new section of CHANGELOG.md>`.
 
   publish:
     if: >-
@@ -88,6 +90,8 @@ jobs:
       startsWith(github.head_ref, 'release/v') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
     steps:
       - name: Checkout the code
         uses: actions/checkout@v4
@@ -101,16 +105,11 @@ jobs:
           COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           PACKAGE_VERSION="${BRANCH#release/v}"
-          # read without installing rmmd
-          SCHEMA_VERSION=$(sed -nE 's/.*schema_version: .* = "([^"]*)"$/\1/p' src/rmmd/schema/latest/root.py)
-          # section of the release in CHANGELOG.md (see tools/release.py)
-          awk -v heading="## $PACKAGE_VERSION " \
-            'index($0, heading) == 1 {found = 1; next} found && /^## / {exit} found' \
-            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::No section for $PACKAGE_VERSION in CHANGELOG.md"
-            exit 1
-          fi
+          # the topmost section of CHANGELOG.md is the one of this release (see
+          # tools/release.py): its heading without the date is the title, its text
+          # until the next "## " heading the notes
+          awk -v title="$RUNNER_TEMP/title" \
+            '/^## / && ++n == 1 {sub(/^## /, ""); sub(/ - [0-9-]+$/, ""); print > title; next}
+             n == 1' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release create "v$PACKAGE_VERSION" --target "$COMMIT" \
-            --title "rmmd $PACKAGE_VERSION (schema $SCHEMA_VERSION)" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+            --title "rmmd $(cat "$RUNNER_TEMP/title")" --notes-file "$RUNNER_TEMP/notes.md"

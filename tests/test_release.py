@@ -128,12 +128,22 @@ def test_prepare_leaving_beta(repo):
      ("0.1.0", None, "not newer than the last release v0.1.0"),
      ("0.0.9", None, "not newer"),
      ("0.2.0", "0.0.9b", "Invalid schema version"),
+     ("0.2.0", "0.1.1b0", "Write the schema version as 0.1.1b"),
+     ("0.2.0", "0.2.3b", "A new major starts at minor 0"),
      ("0.2.0", "2", "Invalid schema version")],
 )  # fmt: skip
 def test_prepare_checks_versions(repo, package, schema, error):
     with pytest.raises(ReleaseError, match=error):
         prepare(repo, package, schema)
     assert _root_module(repo) == _ROOT_MODULE
+
+
+def test_last_release_is_highest_version_tag(repo):
+    _git(repo, "tag", "v0.0.9")
+    _git(repo, "tag", "very-old")
+    assert release.last_release(repo) == "v0.1.0"
+    _git(repo, "tag", "--delete", "v0.1.0", "v0.0.9")
+    assert release.last_release(repo) is None
 
 
 def test_prepare_rejects_older_schema_version(repo):

@@ -18,7 +18,7 @@ from rmmd.versioning.migration import (
     format_decisions,
     read_decisions,
     run_step,
-    step_module_name,
+    step_module,
 )
 from rmmd.versioning.versions import format_version
 
@@ -177,7 +177,7 @@ def run_case(case: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             assert old == latest.name, (
                 f"Migration {old} -> {new} does not start at a supported major."
             )
-            step = importlib.import_module(step_module_name(old, new)).migrate
+            step = importlib.import_module(step_module(old, new)).migrate
             result = step(copy.deepcopy(content), decisions)
             result = {**result, "schema_version": format_version(new, 0)}
             # until the release, `latest` still has the version of the old major

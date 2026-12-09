@@ -69,7 +69,7 @@ def _load(file: Path) -> tuple[dict[str, Any], str, Major]:
     try:
         major.root.model_validate(content)
     except ValidationError as err:
-        msg = f"{file} is not valid for schema version {major.version}:\n{err}"
+        msg = f"{file} is not valid for schema version {version}:\n{err}"
         if note := newer_minor_note(version, major):
             msg += f"\n\nNote: {note}"
         raise click.ClickException(msg) from err
@@ -93,7 +93,7 @@ def validate(model_file: Path):
     """
     _, version, major = _load(model_file)
 
-    click.echo(f"Validation succeeded (schema version {major.version}).")
+    click.echo(f"Validation succeeded (schema version {version}).")
     if note := newer_minor_note(version, major):
         click.echo(f"Note: {note}", err=True)
     latest = versions.MAJORS[-1]
@@ -146,7 +146,12 @@ def migrate_command(model_file: Path, output: Path | None, decisions_file: Path 
     if versions.version_key(version) == versions.version_key(
         versions.MAJORS[-1].version
     ):
-        # do not rewrite the file, which would drop its comments
+        # output the file unchanged instead of dumping it, which would drop comments
+        text = model_file.read_text(encoding="utf-8")
+        if output is None:
+            click.echo(text, nl=False)
+        elif not (output.exists() and output.samefile(model_file)):
+            output.write_text(text, encoding="utf-8")
         click.echo(f"{model_file} uses the latest schema version {version}.", err=True)
         return
 

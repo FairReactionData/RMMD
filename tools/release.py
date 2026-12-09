@@ -24,9 +24,10 @@ import sys
 import tarfile
 from pathlib import Path
 
-from rmmd.versioning.migration import step_module_name
+from rmmd.versioning.migration import step_module
 from rmmd.versioning.versions import (
     SchemaVersionError,
+    format_version,
     package_name,
     parse_version,
     version_key,
@@ -69,11 +70,13 @@ def _git(root: Path, *args: str) -> str:
 
 
 def last_release(root: Path) -> str | None:
-    """Tag of the last release before ``HEAD``, or ``None`` before the first release."""
-    try:
-        return _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD")
-    except subprocess.CalledProcessError:
-        return None
+    """Tag of the last release before ``HEAD`` (the highest version), or ``None``
+    before the first release.
+    """
+    tags = _git(
+        root, "tag", "--list", "v[0-9]*", "--merged", "HEAD", "--sort=-version:refname"
+    )
+    return tags.splitlines()[0] if tags else None
 
 
 def read_schema_version(root: Path, tag: str | None = None) -> str:
@@ -146,8 +149,10 @@ def add_changelog_entry(
 ):
     """Add a section for a release at the top of ``CHANGELOG.md``.
 
-    The release workflow uses this section as the notes of the GitHub release. Its
-    heading starts with ``## <package version> ``.
+    The release workflow publishes the topmost section of ``CHANGELOG.md``: its text
+    (until the next ``## `` heading) as the notes of the GitHub release and its
+    heading ``## <package version> (schema <schema version>) - <date>`` without the
+    date as the title.
 
     :param notes: notes of the release; their headings are moved one level down
     """
@@ -200,13 +205,19 @@ def prepare(
     old_schema = read_schema_version(root)
     new_schema = schema_version or old_schema
     try:
-        if version_key(new_schema) < version_key(old_schema):
-            raise ReleaseError(
-                f"Schema version {new_schema} is older than {old_schema}."
-            )
-        old_name, new_name = parse_version(old_schema)[0], parse_version(new_schema)[0]
+        (old_name, _), (new_name, new_minor) = map(
+            parse_version, (old_schema, new_schema)
+        )
     except SchemaVersionError as err:
         raise ReleaseError(str(err)) from err
+    if schema_version and schema_version != format_version(new_name, new_minor):
+        raise ReleaseError(
+            f"Write the schema version as {format_version(new_name, new_minor)}."
+        )
+    if version_key(new_schema) < version_key(old_schema):
+        raise ReleaseError(f"Schema version {new_schema} is older than {old_schema}.")
+    if new_name != old_name and new_minor != 0:
+        raise ReleaseError(f"A new major starts at minor 0, not at {new_schema}.")
 
     if new_name == old_name:
         # a migration step from the current major means breaking changes on main
@@ -218,7 +229,7 @@ def prepare(
             )
     else:
         if last is not None:
-            step = step_module_name(old_name, new_name).rpartition(".")[2]
+            step = step_module(old_name, new_name).rpartition(".")[2]
             if not (root / _STEPS / f"{step}.py").exists():
                 raise ReleaseError(f"Migration step {_STEPS / step}.py is missing.")
             freeze(root, last)
