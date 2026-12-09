@@ -1,20 +1,17 @@
-"""Tests for schema version detection, migration and the related CLI commands."""
+"""Tests for schema version detection and migration (see ``conftest.py`` for the toy
+schema majors used by many tests)."""
 
 import importlib
-import re
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Annotated, Any
+from typing import Any
 
 import pytest
 import yaml
-from click.testing import CliRunner
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
-import rmmd as rmmd_package
 from rmmd import schema
-from rmmd.cli import rmmd
 from rmmd.versioning import versions
 from rmmd.versioning.migration import (
     DecisionError,
@@ -41,109 +38,10 @@ from rmmd.versioning.versions import (
     version_pattern,
 )
 
-_EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
-
-
-##############################################################################
-# Toy schema majors: 0.97 -> 0.98 -> 99
-##############################################################################
-
-
-class _RootA(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    schema_version: Annotated[str, Field(pattern=r"^0\.97\.\d+b0?$")] = "0.97.0b"
-    species: list[str] = []
-
-
-class _RootB(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    schema_version: Annotated[str, Field(pattern=r"^0\.98\.\d+b0?$")] = "0.98.1b"
-    species: list[str] = []
-
-
-class _RootC(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    schema_version: Annotated[str, Field(pattern=r"^99\.\d+$")] = "99.0"
-    species: dict[str, int] = {}
-
-
-class _RootCPending(_RootC):
-    """_RootC before its release: the structure is new, the version is still old"""
-
-    schema_version: Annotated[str, Field(pattern=r"^0\.98\.\d+b0?$")] = "0.98.1b"
-
-
-class _RootC3(_RootC):
-    """a later minor of the major of _RootC"""
-
-    schema_version: Annotated[str, Field(pattern=r"^99\.\d+$")] = "99.3"
-
-
-def _a_to_b(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
-    """Species are only kept if the user wants to keep them."""
-    species = content.get("species", [])
-    keep = decisions.ask_all(
-        [Question(f"keep-{name}", f"Keep {name}?", ["yes", "no"]) for name in species]
-    )
-    content["species"] = [name for name, a in zip(species, keep) if a == "yes"]
-    return content
-
-
-def _b_to_c(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
-    """Each species gets a number of isomers chosen by the user, if it has any."""
-    species = content.get("species", [])
-    has_isomers = decisions.ask_all(
-        [Question(f"has-isomers-{name}", "Isomers?", ["yes", "no"]) for name in species]
-    )
-    # follow-up question
-    with_isomers = [n for n, a in zip(species, has_isomers) if a == "yes"]
-    isomers = decisions.ask_all(
-        [
-            Question(f"isomers-{name}", "How many\nisomers?", ["2", "3"])
-            for name in with_isomers
-        ]
-    )
-    content["species"] = dict.fromkeys(species, 1) | dict(
-        zip(with_isomers, map(int, isomers))
-    )
-    return content
-
-
-def _module(name: str, **attributes) -> ModuleType:
-    module = ModuleType(name)
-    module.__dict__.update(attributes)
-    return module
-
-
-@pytest.fixture
-def toy_majors(monkeypatch):
-    """Replace the supported schema majors and migration steps by toys."""
-    roots = {"toy_a": _RootA, "toy_b": _RootB, "toy_c": _RootC, "toy_c3": _RootC3,
-             "toy_c_pending": _RootCPending}  # fmt: skip
-    for package, root in roots.items():
-        monkeypatch.setitem(sys.modules, f"{package}.root", _module("root", Root=root))
-    majors = (Major("toy_a"), Major("toy_b"), Major("toy_c"))
-    for old, new, step in [(*majors[:2], _a_to_b), (*majors[1:], _b_to_c)]:
-        monkeypatch.setitem(
-            sys.modules, step_module(old.name, new.name), _module("s", migrate=step)
-        )
-    monkeypatch.setattr(versions, "MAJORS", majors)
-    return majors
-
 
 def _write(path: Path, content: str) -> Path:
     path.write_text(content, encoding="utf-8")
     return path
-
-
-def _runner() -> CliRunner:
-    try:  # click < 8.2 mixes stderr into stdout by default
-        return CliRunner(mix_stderr=False)
-    except TypeError:
-        return CliRunner()
 
 
 ##############################################################################
@@ -317,7 +215,8 @@ def test_run_step_rejects_invalid_result(toy_majors, monkeypatch):
     def broken(content: dict[str, Any], decisions: Decisions) -> dict[str, Any]:
         return content  # species is still a list
 
-    step = _module("step", migrate=broken)
+    step = ModuleType("step")
+    step.migrate = broken
     monkeypatch.setitem(
         sys.modules, step_module(toy_majors[1].name, toy_majors[2].name), step
     )
@@ -358,143 +257,3 @@ def test_run_case_of_pending_step(tmp_path, toy_majors, monkeypatch):
     )
     result, expected = run_case(case)
     assert result == expected
-
-
-##############################################################################
-# CLI
-##############################################################################
-
-
-def test_cli_validate_example():
-    result = _runner().invoke(rmmd, ["validate", str(_EXAMPLES_DIR / "minimal.yaml")])
-    assert result.exit_code == 0, result.output
-    assert "Validation succeeded" in result.output
-
-
-def test_cli_validate_unsupported_major(tmp_path):
-    file = _write(tmp_path / "f.yaml", "schema_version: 0.9.0b\n")
-    result = _runner().invoke(rmmd, ["validate", str(file)])
-    assert result.exit_code == 1
-    assert "Schema major 0.9 is not supported" in result.stderr
-
-
-def test_cli_validate_newer_minor(tmp_path):
-    latest = versions.MAJORS[-1]
-    newer = format_version(latest.name, latest.minor + 1)
-    minimal = re.sub(
-        "^schema_version:.*$",
-        f"schema_version: '{newer}'",
-        (_EXAMPLES_DIR / "minimal.yaml").read_text(),
-        flags=re.MULTILINE,
-    )
-    file = _write(tmp_path / "f.yaml", minimal)
-    result = _runner().invoke(rmmd, ["validate", str(file)])
-    assert result.exit_code == 0, result.output
-    assert "Upgrading rmmd may fix" in result.stderr
-
-    file = _write(tmp_path / "g.yaml", minimal + "\nnew: 1\n")
-    result = _runner().invoke(rmmd, ["validate", str(file)])
-    assert result.exit_code == 1
-    assert "Upgrading rmmd may fix" in result.stderr
-
-
-def test_cli_validate_outdated_major(tmp_path, toy_majors):
-    file = _write(tmp_path / "f.yaml", "schema_version: 0.98.0b\nspecies: [A]\n")
-    result = _runner().invoke(rmmd, ["validate", str(file)])
-    assert result.exit_code == 0, result.output
-    # the version of the file, not the latest minor of its major (0.98.1b)
-    assert "Validation succeeded (schema version 0.98.0b)" in result.stdout
-    assert "schema major 0.98 is outdated" in result.stderr
-
-
-def test_cli_migrate_with_decisions(tmp_path, toy_majors):
-    file = _write(tmp_path / "f.yaml", "schema_version: '0.97.0b'\nspecies: [A, B]\n")
-    output = tmp_path / "out.yaml"
-    decisions = tmp_path / "f.decisions.yaml"
-    args = ["migrate", str(file), "-o", str(output)]
-
-    # first step: the decisions file is created next to the input
-    result = _runner().invoke(rmmd, args)
-    assert result.exit_code == 3, result.output
-    assert f"--decisions {decisions}" in result.stderr
-    assert not output.exists()
-    text = decisions.read_text()
-    assert "# Keep A?" in text and "allowed: yes, no" in text
-
-    # second step: answers of the first step are kept
-    decisions.write_text(text.replace('"TODO"', "yes", 1).replace('"TODO"', "no", 1))
-    result = _runner().invoke(rmmd, args)
-    assert result.exit_code == 3, result.output
-    assert read_decisions(decisions) == {"keep-A": "yes", "keep-B": "no"}
-    assert '"has-isomers-A"' in decisions.read_text()
-
-    # follow-up question
-    decisions.write_text(decisions.read_text().replace('"TODO"', "yes"))
-    result = _runner().invoke(rmmd, args)
-    assert result.exit_code == 3, result.output
-    assert '"isomers-A"' in decisions.read_text()
-
-    decisions.write_text(decisions.read_text().replace('"TODO"', "2"))
-    result = _runner().invoke(rmmd, args)
-    assert result.exit_code == 0, result.output
-    assert yaml.safe_load(output.read_text()) == {
-        "schema_version": "99.0",
-        "species": {"A": 2},
-    }
-
-
-def test_cli_migrate_invalid_answer(tmp_path, toy_majors):
-    file = _write(tmp_path / "f.yaml", "schema_version: '0.98.0b'\nspecies: [A]\n")
-    decisions = _write(
-        tmp_path / "d.yaml",
-        "decisions:\n  has-isomers-A:\n    decision: yes\n  isomers-A:\n    decision: 5\n",
-    )
-    result = _runner().invoke(
-        rmmd, ["migrate", str(file), "--decisions", str(decisions)]
-    )
-    assert result.exit_code == 1
-    assert "Invalid answer '5' to 'isomers-A'" in result.stderr
-
-
-def test_cli_migrate_latest_bumps_minor(tmp_path, toy_majors, monkeypatch):
-    monkeypatch.setattr(versions, "MAJORS", (*toy_majors[:2], Major("toy_c3")))
-    file = _write(tmp_path / "f.yaml", "schema_version: '99.0'\nspecies: {A: 2}\n")
-    result = _runner().invoke(rmmd, ["migrate", str(file)])
-    assert result.exit_code == 0, result.output
-    assert yaml.safe_load(result.stdout) == {
-        "schema_version": "99.3",
-        "species": {"A": 2},
-    }
-
-
-def test_cli_migrate_latest_version_keeps_file(tmp_path, toy_majors):
-    text = "# comment\nschema_version: '99.0'\nspecies: {}\n"
-    file = _write(tmp_path / "f.yaml", text)
-    output = tmp_path / "out.yaml"
-    result = _runner().invoke(rmmd, ["migrate", str(file), "-o", str(output)])
-    assert result.exit_code == 0, result.output
-    assert "uses the latest schema version 99.0" in result.stderr
-    assert output.read_text() == text
-
-    result = _runner().invoke(rmmd, ["migrate", str(file)])
-    assert result.stdout == text
-    result = _runner().invoke(rmmd, ["migrate", str(file), "-o", str(file)])
-    assert result.exit_code == 0, result.output
-    assert file.read_text() == text
-
-
-def test_cli_migrate_rejects_newer_minor(tmp_path, toy_majors):
-    file = _write(tmp_path / "f.yaml", "schema_version: '99.1'\nspecies: {}\n")
-    result = _runner().invoke(rmmd, ["migrate", str(file)])
-    assert result.exit_code == 1
-    assert "Cannot migrate" in result.stderr
-
-
-@pytest.mark.parametrize(
-    "version, warns", [("0.2.0", False), ("0.2.1.dev3+g1a2b", True)]
-)
-def test_cli_warns_about_development_version(version, warns, monkeypatch):
-    monkeypatch.setattr(rmmd_package, "__version__", version)
-    result = _runner().invoke(rmmd, ["validate", str(_EXAMPLES_DIR / "minimal.yaml")])
-    assert result.exit_code == 0, result.output
-    assert ("is a development version" in result.stderr) == warns
