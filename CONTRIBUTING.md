@@ -12,11 +12,16 @@ If you encounter any issues or have suggestions for new features, please create 
 ## Code Contribution & Review Process
 
 Issues marked as `help-wanted` are open for contribution.
-Please let us know, if you are interessted in working on an issue so that we can coordinate the work.
+Please let us know, if you are interested in working on an issue so that we can coordinate the work.
 
 > [!NOTE]
 > Details regarding decision-making and review processes are still to be determined. We encourage open discussions around design choices.
 
+## Pull Requests
+
+- Give your pull request a title that describes the change, e.g., "Add optional field `foo` to species".
+- If your PR includes breaking schema changes, it needs a [migration step](#migration-steps) and respective tests.
+- Do not change the schema or package version or `CHANGELOG.md`; this is done by [releases](#releases).
 
 ## Linting & Formatting
 
@@ -43,8 +48,8 @@ Tests are also run automatically on GitHub Actions for each pull request.
 There are three ways to add tests:
 
 1. Create an `examples/` file: All files in the `examples/` directory are automatically tested against the schema. You can add new examples to this directory to test your changes.
-2. Add a yaml file to `tests/rmmd`: In contrast to files in the `examples/` directory, these files can be used to test specific parts of the schema and allow testing of expected validation errors for invalid files. Each yaml file in this directory must include a metadata block at the beginning that describes the test and specifies, if and how validation should fail.
-3. Add a [pytest `test_*.py` file](https://docs.pytest.org/en/stable/getting-started.html#create-your-first-test) in `tests/rmmd`: These files can be used to write more complex tests that require Python code, i.e., if you want to test parts of the Python API.
+2. Add a yaml file to `tests/rmmd/`: In contrast to files in the `examples/` directory, these files can be used to test specific parts of the schema and allow testing of expected validation errors for invalid files. The test's schema part is resolved relative to the current schema (e.g., `metadata.Reference` → `rmmd.schema.latest.metadata.Reference`). Each yaml file in this directory must include a metadata block at the beginning that describes the test and specifies, if and how validation should fail.
+3. Add a [pytest `test_*.py` file](https://docs.pytest.org/en/stable/getting-started.html#create-your-first-test) in `tests/rmmd/` (or in `tests/`, if it does not test the schema): These files can be used to write more complex tests that require Python code, i.e., if you want to test parts of the Python API.
 
 
 > [!TIP]
@@ -94,11 +99,46 @@ The schema models both molecular and macroscopic quantities, so be cautious abou
 Here are some guiding principles for design:
 
 - Prefer using `Literal["unknown"]` and `Literal["not-needed"]` over `None` to minimize ambiguity.
-- Steer clear of hierarchical structures for models that may be related in a many to many realtion to other models. Instead:
+- Steer clear of hierarchical structures for models that may be related in a many-to-many relation to other models. Instead:
     1. Define a key for identifying a specific instance of the model in a dataset (e.g., `SpeciesName = Annotated[str, Field(pattern="^[a-zA-Z][a-zA-Z0-9-+*()]*$")]`).
     2. The base schema should get a dictionary of all such objects (e.g., `species: dict[SpeciesName, Species]`)
     3. Whenever another object is connected to your object use the key instead of the object itself (e.g., `reactants: list[SpeciesName]` not ~~`reactants: list[Species]`~~)
-- When a model X only has a single one-to-one or one-to-many realtionship to another model Y, they may be nested hierarchically, i.e., a field of Y has type X (without using keys).
+- When a model X only has a single one-to-one or one-to-many relationship to another model Y, they may be nested hierarchically, i.e., a field of Y has type X (without using keys).
 - Favor the [annotated pattern](https://docs.pydantic.dev/latest/concepts/fields/#the-annotated-pattern) over `f: <type> = pydantic.Field(...)`.
 - Add comments on your design decisions — describe **why** something was done **rather than** just **what** was done.
 - Define units precisely for numerical values; avoid leaving unit choice up to users/data suppliers (e.g., do not add a unit field next to a value field).
+- We use `extra=forbid` to avoid typos and users defining their own fields which could lead to issues between minor versions.
+
+## Versioning
+
+There are two independent versions, which are only changed by [releases](#releases):
+- The **schema version** (`schema_version` in RMMD files) is `<major>.<minor>`, e.g., `1.3` (no patch). During the beta phase (before 1.0), it is `0.<major>.<minor>b`, e.g., `0.2.1b`.
+    - A new **major** is needed if some existing valid file becomes invalid or its meaning changes, e.g., removing or renaming a field, changing a type, a default or a unit, making an optional field required or tightening a constraint. This includes changing the meaning of a field only in its docstring.
+    - A new **minor** is needed if every existing file stays valid and means the same, but new files become valid, e.g., adding an optional field, a type or an enum value, or loosening a constraint. So a 1.4 reader handles 1.3 files, but a 1.3 reader may reject a 1.4 file because we use `extra="forbid"`.
+    - Otherwise (e.g., refactoring or fixing a typo in a docstring), the schema version stays the same.
+
+    Files of older majors are migrated with `rmmd migrate`, one major at a time; migrating a file also sets its minor to the latest one.
+- The **package version** follows [semantic versioning](https://semver.org/), e.g., `4.5.1` (before 1.0: `0.<major>.<minor>`):  It is not stored in the repository, but derived from git tags when the package is built ([hatch-vcs](https://github.com/ofek/hatch-vcs)): a build of the release tag `v4.5.1` is `4.5.1`, a build of a later commit is a development version such as `4.5.2.dev3+g1a2b3c4`. An editable install keeps the version it was installed with until it is reinstalled.
+
+The Python package contains the latest minor of each schema major:
+- The current major lives in `src/rmmd/schema/latest/`. It is part of the Python API, so a new schema major is also a breaking change of the package.
+- Older majors are frozen copies in private subpackages `src/rmmd/schema/_v<major>/` (beta: `_v0_<major>`). They are only used to validate and migrate old files, have no test suite of their own (only the import and consistency checks in `tests/` run on them) and are excluded from linting. They are not changed, except to keep them working with new versions of their dependencies (e.g. Pydantic). If that becomes too much effort, a frozen major can be dropped together with the migration step from it and its test cases (users can still migrate with an older version of rmmd).
+- Schema packages only import from themselves with relative imports (e.g., `from .keys import ...`), so that `latest/` can be copied. `tests/test_schema_imports.py` checks this.
+- The schema version of a package is the default of `schema_version` in its `root.py`.
+
+### Migration steps
+
+Every breaking schema change needs to be migrated:
+
+1. The first breaking pull request after a release adds the migration step to the next major, e.g., `src/rmmd/versioning/v1_to_v2.py` (beta: `v0_1_to_v0_2.py`). Later breaking pull requests extend it. The docstring of `src/rmmd/versioning/migration.py` explains how steps work and contains a template.
+2. Add test cases to `tests/migration/v1_to_v2/` (see `tests/migration/README.md`). Inputs are files of the last release, e.g., `git show v<last release>:examples/minimal.yaml`.
+3. Update `examples/` to the new structure (keep their `schema_version`; the release pull request bumps it).
+
+### Releases
+
+Pull requests never change the schema or package version. Otherwise, parallel pull requests would conflict, and versions could be skipped or bumped twice. Instead, a maintainer chooses the versions when releasing:
+
+1. Check what changed since the last release and choose the new versions according to [Versioning](#versioning). If a migration step from the current major exists in `src/rmmd/versioning/`, the schema version has to be a new major (the workflow checks this).
+2. Click *Run workflow* of the *release* workflow in the *Actions* tab on GitHub (`.github/workflows/release.yaml`, only on `main`) and enter the package version and, if it changes, the schema version.
+3. The workflow runs the tests and opens a release pull request from the branch `release/v<package version>` with a `CHANGELOG.md` draft and the updated `schema_version` in `root.py`. For a new schema major, it also freezes the old major, i.e., copies `src/rmmd/schema/latest/` of the last release to `src/rmmd/schema/_v<old major>/`, and updates `schema_version` in `examples/`. The description of the pull request lists what to do before merging it.
+4. Merging tags the merge commit with `v<package version>` and creates a GitHub release with the section of `CHANGELOG.md` as notes. The package version is derived from this tag when the package is built.

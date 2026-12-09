@@ -1,7 +1,8 @@
 name: test
 
-on: 
+on:
   push:
+    branches: [main] # pull requests are covered by pull_request
   pull_request:
   workflow_dispatch:
 

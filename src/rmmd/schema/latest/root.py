@@ -1,5 +1,5 @@
 # Full Schema
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, TypeAlias
 
 from pydantic import Field
 
@@ -74,7 +74,7 @@ class CalculationRegistry(Registry[_CalculationItem], prefix="calc"): ...
 ##############################################################################
 
 
-class Schema(RmmdBaseModel, extra="forbid"):
+class Root(RmmdBaseModel, extra="forbid"):
     """The final schema, encapsulating all information"""
 
     ### mechanism view ###
@@ -104,7 +104,7 @@ class Schema(RmmdBaseModel, extra="forbid"):
     the same, which conformations are connected by an IRC path, ..."""
 
     ### metadata ###
-    schema_version: Literal["0.1.0b0"] = "0.1.0b0"
+    schema_version: Annotated[str, Field(pattern=r"^0\.1\.\d+b0?$")] = "0.1.0b"
     """version of the schema used"""
     metadata: LocalCffFile | Metadata
     """dataset metadata
@@ -120,4 +120,4 @@ class Schema(RmmdBaseModel, extra="forbid"):
     """quantum chemistry calculations"""
 
 
-Schema.model_rebuild()
+Root.model_rebuild()

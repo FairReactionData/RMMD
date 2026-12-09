@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from rmmd import schema
-from rmmd.test import assert_model_validation_errors
+from rmmd.schema.latest.root import Root
+from .helpers import assert_model_validation_errors
 import yaml
 import pytest
 
@@ -76,7 +76,7 @@ def test_test_setup():
 def test_examples(data: dict):
     """Test that invalid examples raise the expected validation errors"""
     assert_model_validation_errors(
-        model=schema.Schema,
+        model=Root,
         data=data,
         expected_errors=[],  # no expected errors in the examples
     )

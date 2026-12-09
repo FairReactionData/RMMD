@@ -5,21 +5,26 @@ dependencies = [
     "pyyaml>=5.4.1,<7",
     "pytest>=8.0,<9",
     "click>=8.1.8,<9",
-    "rdkit>=2025.3.6,<2026",
+    "rdkit>=2025.3.6,<2027",
 ]
 description = "Add a short description here"
 name = "rmmd"
 requires-python = ">= 3.11"
-version = "0.1.0b"
+# from the git tag of the last release, e.g., 0.2.0 on the tag v0.2.0 and
+# 0.2.1.dev3+g1234abc three commits later (see "Releases" in CONTRIBUTING.md)
+dynamic = ["version"]
 
 [build-system]
 build-backend = "hatchling.build"
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
+
+[tool.hatch.version]
+source = "vcs"
 
 [project.scripts]
 rmmd = "rmmd.cli:rmmd"
 
-[tool.pixi.project]
+[tool.pixi.workspace]
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
@@ -34,3 +39,8 @@ dev = ["ipykernel", "ruff>=0.12.1,<0.13", "pre-commit>=4.2.0,<5"]
 
 [tool.pixi.environments]
 dev = ["dev"]
+
+[tool.ruff]
+# frozen schema majors are copies of released code (see "Versioning" in CONTRIBUTING.md)
+extend-exclude = ["src/rmmd/schema/_v*"]
+force-exclude = true  # also exclude them if pre-commit passes them explicitly

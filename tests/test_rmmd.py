@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 
-from rmmd.test import ExpectedError, assert_model_validation_errors
+from .helpers import ExpectedError, assert_model_validation_errors
 import yaml
 import pytest
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -24,7 +24,7 @@ class TestMetadata(BaseModel):
     failures: list[ExpectedError] = Field(default_factory=list)
     """each item is an expected validation error, given as tuple of a string representing the location of the error and a message."""
     description: str | None = None
-    schema_part: str = "schema.Schema"  # complete schema by default
+    schema_part: str = "root.Root"  # complete schema by default
     test_type: Literal["direct", "multiple"] = "direct"
     """tells the test code to either validate directly against the schema_part
     or to create a new schema that is a list of schema_part and validate
@@ -57,10 +57,14 @@ _errors_during_setup: list[tuple[str, str]] = []
 
 
 def _import_model(name: str) -> type[BaseModel]:
-    """Get a model by its name"""
+    """Get a model by its name
+
+    :param name: dotted path relative to ``rmmd.schema.latest``, e.g.
+        ``metadata.Reference``
+    """
     parts = name.split(".")
     class_name = parts[-1]
-    module_name = ".".join(["rmmd"] + parts[:-1])
+    module_name = ".".join(["rmmd", "schema", "latest"] + parts[:-1])
 
     module = importlib.import_module(module_name)
     model = getattr(module, class_name)

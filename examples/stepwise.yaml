@@ -1,4 +1,4 @@
-schema_version: 0.1.0b0
+schema_version: '0.1.0b'
 metadata:
   license: MIT
   title: Stepwise reactions example

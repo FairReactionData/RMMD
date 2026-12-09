@@ -1,15 +1,14 @@
 name: lint
 
-on: 
+on:
   push:
+    branches: [main] # pull requests are covered by pull_request
   pull_request:
   workflow_dispatch:
 
 jobs:
   lint:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
 
     steps:
       # Repository

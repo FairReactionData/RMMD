@@ -32,9 +32,9 @@ Since we could not find a suitable schema, e.g., on [https://fairsharing.org/](h
 ## Current Status & Contributing
 
 Since RMMD has not yet been officially released and is under development, the schema is still subject to breaking changes.
-The version number `0.1.0b0` is used for different versions of the schema during early development.[^note-0.0.1]
-With the release of the first version, each new release will get a new version number.
-Then you can rely on the `schema_version` field in each RMMD file to indicate the exact schema used.
+Until version 1.0, schema versions have the form `0.<major>.<minor>b` (e.g. `0.1.0b`).[^note-0.0.1]
+The `schema_version` field of each RMMD file states the schema version used, and `rmmd migrate` migrates files to newer schema majors.
+Between releases, the schema on `main` may already contain breaking changes that are not yet reflected in its version number.
 
 [^note-0.0.1]: Version 0.0.1 that you may find online was an early prototype by some of the authors of this repository. It was superseded by this version of RMMD and is not compatible with it.
 
@@ -51,12 +51,12 @@ Please check out the [contribution guidelines](CONTRIBUTING.md) for more details
 
 ### Understanding the Schema
 
-When trying to understand the schema, it may be helpful to check out the [example files](examples/) and compare them to the models in [src/rmmd/](src/rmmd/).
+When trying to understand the schema, it may be helpful to check out the [example files](examples/) and compare them to the models in [src/rmmd/schema/latest/](src/rmmd/schema/latest/).
 
-The "entry point" of the schema is the `Schema` model in  [schema.py](src/rmmd/schema.py).
+The "entry point" of the schema is the `Root` model in [root.py](src/rmmd/schema/latest/root.py).
 It defines the root of an RMMD file and specifies collections ("registries") of different models such as `Species` or `MolecularEntity`.
 Hence, a valid RMMD file contains collections of model instances at the root level.
-These instances are referenced elsewhere by the id of the respective instance in the collections. In the case of a `MolecularEntity` its `EntityKey` is used to reference a specific entity. For example, the `Species` model defined in [species.py](src/rmmd/species.py) uses a list of `EntityKey`s to define a species as an ensemble of `MoleularEntity`s.
+These instances are referenced elsewhere by the id of the respective instance in the collections. In the case of a `MolecularEntity` its `EntityKey` is used to reference a specific entity. For example, the `Species` model defined in [species.py](src/rmmd/schema/latest/species.py) uses a list of `EntityKey`s to define a species as an ensemble of `MoleularEntity`s.
 
 ## Installing The Development Version
 
